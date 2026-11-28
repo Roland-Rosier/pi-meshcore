@@ -28,6 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
+from .rfm9x_sx127x_blackboard import Blackboard, VerificationState
 from .rfm9x_sx127x_handler import FrequencyCalculationConfig, Rfm9xSx127xHandler
 from .rfm9x_sx127x_modes import Rfm9xSx127xMode, StateBitsMapping
 from .rfm9x_sx127x_radio_instance import RadioInstanceConfig
@@ -97,6 +98,16 @@ class Rfm9xSx127xModule:
         self.state_instances: dict[type[Rfm9xSx127xMode], Rfm9xSx127xMode] = (
             self._create_instances()
         )
+
+        # PLAN-3 FIX (Issue 4): Blackboard created before set_current_state() so
+        # UnknownState.on_entry() can receive it during the initial on_entry call.
+        # Ordering constraint is load-bearing: the blackboard must exist before
+        # set_current_state() fires UnknownState.on_entry(), which calls
+        # request_reset_transition() → put_nowait(). Root cause: state instances
+        # previously had no access to shared mutable module state. Cross-reference:
+        # rfm9x_sx127x_blackboard.py, rfm9x_sx127x_modes.py UnknownState.on_entry().
+        self._blackboard: Blackboard = Blackboard()
+        self._blackboard.set("pending_verification_read", VerificationState.VERIFICATION_IDLE)
 
         # Event loop infrastructure — created before set_current_state() so
         # UnknownState.on_entry() → request_reset_transition() can put_nowait() the
@@ -169,7 +180,7 @@ class Rfm9xSx127xModule:
             current_cls = type(self.current_state_instance)
             cached = self.state_instances.get(current_cls)
             if cached is not None and isinstance(cached, Rfm9xSx127xMode):
-                cached.on_exit(self)
+                cached.on_exit(self, self._blackboard)
 
         new_instance = self.state_instances.get(StateBitsMapping.from_bits(state).value)
         if new_instance is None:
@@ -177,7 +188,7 @@ class Rfm9xSx127xModule:
             self.state_instances[type(new_instance)] = new_instance
 
         self.current_state_instance = new_instance
-        self.current_state_instance.on_entry(self)
+        self.current_state_instance.on_entry(self, self._blackboard)
 
     # PLAN-1 FIX (Issue 1): Add request_reset_transition() so UnknownState.on_entry()
     # can queue a RESET_STATE STATE_CHANGE event without importing EventType/StateChangeEvent
@@ -317,7 +328,7 @@ class Rfm9xSx127xModule:
                         self.set_current_state(new_state)
 
                     if self.current_state_instance is not None:
-                        await self.current_state_instance.on_event(event, self)
+                        await self.current_state_instance.on_event(event, self, self._blackboard)
                 except Exception:
                     logger.exception(
                         "Event dispatch failed for event_type=%s; continuing loop",
@@ -330,7 +341,7 @@ class Rfm9xSx127xModule:
                     try:
                         ev = self.event_queue.get_nowait()
                         if self.current_state_instance is not None:
-                            await self.current_state_instance.on_event(ev, self)
+                            await self.current_state_instance.on_event(ev, self, self._blackboard)
                     except Exception:
                         break
             raise

@@ -115,7 +115,7 @@ class TestEventQueueProcessing:
         await asyncio.sleep(0.1)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        mock_state.on_event.assert_called_once_with(event, module)
+        mock_state.on_event.assert_called_once_with(event, module, module._blackboard)
 
     @pytest.mark.asyncio
     async def test_process_multiple_events_sequentially(
@@ -191,7 +191,7 @@ class TestPauseResume:
         await asyncio.sleep(0.1)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        mock_state.on_event.assert_called_once_with(event, module)
+        mock_state.on_event.assert_called_once_with(event, module, module._blackboard)
 
 
 class TestEventWaiters:
@@ -300,16 +300,16 @@ class TestStateTransitions:
         module = MagicMock()
 
         # on_event is a no-op by design (event loop must survive dispatch into RESET_STATE)
-        await rs.on_event(ModuleEvent(event_type=EventType.TIMER), module)
+        await rs.on_event(ModuleEvent(event_type=EventType.TIMER), module, module._blackboard)
 
         with pytest.raises(NotImplementedError):
-            await rs.on_jiffy(module)
+            await rs.on_jiffy(module, module._blackboard)
 
         with pytest.raises(NotImplementedError):
-            await rs.on_idle(module)
+            await rs.on_idle(module, module._blackboard)
 
         with pytest.raises(NotImplementedError):
-            await rs.on_interrupt(gpio_pin=0, module=module)
+            await rs.on_interrupt(gpio_pin=0, module=module, blackboard=module._blackboard)
 
 
 class TestEventBuffer:

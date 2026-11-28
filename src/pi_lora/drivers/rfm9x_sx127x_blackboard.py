@@ -1,0 +1,90 @@
+# Copyright 2026 Roland Rosier
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# see the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Blackboard pattern for shared state data across Rfm9xSx127xMode instances."""
+
+from __future__ import annotations
+
+import logging
+from enum import Enum
+from typing import TypeVar
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+
+class VerificationState(Enum):
+    """Verification states for pending_verification_read tracking."""
+
+    VERIFICATION_IDLE = "verification_idle"
+    VERIFICATION_PENDING = "verification_pending"
+    VERIFICATION_FAILED_TRY_1 = "verification_failed_try_1"
+    VERIFICATION_FAILED_TRY_2 = "verification_failed_try_2"
+    VERIFICATION_FAILED_TRY_3 = "verification_failed_try_3"
+    VERIFICATION_FAILED_TRY_4 = "verification_failed_try_4"
+    VERIFICATION_FAILED = "verification_failed"
+    VERIFICATION_COMPLETE = "verification_complete"
+
+
+class Blackboard:
+    """Mutable shared data container for state machine.
+
+    Provides dict-like interface. Owned by Rfm9xSx127xModule, passed to state
+    lifecycle methods. Single-threaded asyncio model means no locks needed.
+
+    PLAN-3 FIX (Issue X): Blackboard pattern for shared state data. Root cause:
+    state instances previously had no access to shared mutable state keyed by
+    module. Fix: a module-owned Blackboard passed explicitly to lifecycle methods.
+    Cross-reference: rfm9x_sx127x_module.py, rfm9x_sx127x_modes.py.
+    """
+
+    def __init__(self) -> None:
+        self._store: dict[str, object] = {}
+
+    def set(self, key: str, value: object) -> None:
+        """Store a value under key."""
+        self._store[key] = value
+
+    def get(self, key: str, default: object = None) -> object:
+        """Retrieve value by key, return default if missing."""
+        return self._store.get(key, default)
+
+    def get_typed(self, key: str, type_: type[T]) -> T | None:
+        """Retrieve value by key with runtime type check."""
+        value = self._store.get(key)
+        if isinstance(value, type_):
+            return value
+        return None
+
+    def delete(self, key: str) -> None:
+        """Remove key and value if present."""
+        self._store.pop(key, None)
+
+    def pop(self, key: str, default: object = None) -> object:
+        """Remove and return value, or default if missing."""
+        return self._store.pop(key, default)
+
+    def clear(self) -> None:
+        """Remove all entries."""
+        self._store.clear()
+
+    def __contains__(self, key: str) -> bool:
+        return key in self._store
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def keys(self) -> list[str]:
+        return list(self._store.keys())

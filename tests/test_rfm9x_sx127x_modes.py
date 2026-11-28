@@ -108,8 +108,8 @@ class TestRfm9xSx127xMode:
         module = _make_module()
         assert callable(mode.on_entry)
         assert callable(mode.on_exit)
-        mode.on_entry(module)
-        mode.on_exit(module)
+        mode.on_entry(module, module._blackboard)
+        mode.on_exit(module, module._blackboard)
 
 
 class TestMetaModeBitsExtraction:
@@ -292,16 +292,16 @@ class TestBaseClassBehavior:
     def test_base_on_entry_exit_noop(self) -> None:
         mode = Rfm9xSx127xMode()
         module = _make_module()
-        mode.on_entry(module)
-        mode.on_exit(module)
+        mode.on_entry(module, module._blackboard)
+        mode.on_exit(module, module._blackboard)
 
     def test_subclass_inherits_base_methods(self) -> None:
         state = UnknownState()
         module = _make_module()
         assert hasattr(state, 'on_entry')
         assert hasattr(state, 'on_exit')
-        state.on_entry(module)
-        state.on_exit(module)
+        state.on_entry(module, module._blackboard)
+        state.on_exit(module, module._blackboard)
 
     def test_all_19_states_exist(self) -> None:
         expected_classes: list[type[Rfm9xSx127xMode]] = [
@@ -341,25 +341,25 @@ class TestResetStateEventHandlers:
         state = ResetState()
         module = _make_module()
         event = MagicMock()
-        asyncio.run(state.on_event(event, module))
+        asyncio.run(state.on_event(event, module, module._blackboard))
 
     def test_reset_state_on_jiffy_raises(self) -> None:
         state = ResetState()
         module = _make_module()
         with pytest.raises(NotImplementedError):
-            asyncio.run(state.on_jiffy(module))
+            asyncio.run(state.on_jiffy(module, module._blackboard))
 
     def test_reset_state_on_idle_raises(self) -> None:
         state = ResetState()
         module = _make_module()
         with pytest.raises(NotImplementedError):
-            asyncio.run(state.on_idle(module))
+            asyncio.run(state.on_idle(module, module._blackboard))
 
     def test_reset_state_on_interrupt_raises(self) -> None:
         state = ResetState()
         module = _make_module()
         with pytest.raises(NotImplementedError):
-            asyncio.run(state.on_interrupt(0, module))
+            asyncio.run(state.on_interrupt(0, module, module._blackboard))
 
 
 class TestUnknownStateDecoupling:
@@ -368,7 +368,7 @@ class TestUnknownStateDecoupling:
     def test_unknown_state_on_entry_requests_reset(self) -> None:
         mode = UnknownState()
         module = _make_module()
-        mode.on_entry(module)
+        mode.on_entry(module, module._blackboard)
         module.request_reset_transition.assert_called_once_with(reason="initial_reset")
 
     def test_modes_do_not_import_event_types_at_runtime(self) -> None:

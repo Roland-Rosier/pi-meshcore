@@ -30,6 +30,13 @@ from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .rfm9x_sx127x_blackboard import Blackboard
+
+    # PLAN-3 FIX (Issue 2): Blackboard added to lifecycle signatures. Breaking
+    # public API change — all production callers and all mock/fake implementations
+    # must accept the new `blackboard` param (handled in later fixes). Root cause:
+    # state instances previously had no access to shared mutable module state.
+    # Cross-reference: rfm9x_sx127x_blackboard.py, rfm9x_sx127x_module.py dispatch sites.
     from .rfm9x_sx127x_module import Rfm9xSx127xModule
     from ..framework.events import ModuleEvent  # noqa: F401
     # retained: forward-quoted "ModuleEvent[Any]" hints require the name
@@ -441,7 +448,7 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
     class _Constants(Enum):
         STATE_BITS = StateBits.UNDEFINED_STATE
 
-    def on_entry(self, module: "Rfm9xSx127xModule") -> None:
+    def on_entry(self, module: "Rfm9xSx127xModule", blackboard: "Blackboard") -> None:
         """Called when the device is entered into this mode."""
         logger.info(
             "[SPI:%s CE:%s] Entering state: %s",
@@ -450,7 +457,7 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
             type(self).__name__,
         )
 
-    def on_exit(self, module: "Rfm9xSx127xModule") -> None:
+    def on_exit(self, module: "Rfm9xSx127xModule", blackboard: "Blackboard") -> None:
         """Called when the device is exited from this mode."""
         logger.info(
             "[SPI:%s CE:%s] Exiting state: %s",
@@ -459,18 +466,42 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
             type(self).__name__,
         )
 
-    async def on_event(self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule") -> None:
+    async def on_event(
+        self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         """Default no-op handler. Concrete states override."""
         pass
 
-    async def on_jiffy(self, module: "Rfm9xSx127xModule") -> None:
+    # PLAN-5 FIX (Issue 5): on_jiffy/on_idle/on_interrupt dispatched with blackboard.
+    # Root cause: base signatures gained a `blackboard` param; any external dispatch
+    # site must pass it. Cross-reference: rfm9x_sx127x_blackboard.py.
+    #
+    # Reserved for future use: these hooks are dispatched by scheduler/timer
+    # callbacks (on_jiffy / on_idle) and GPIO interrupt bridge handlers
+    # (on_interrupt). Callers must pass the owning module and the blackboard as
+    # the LAST positional argument. Not yet wired into Rfm9xSx127xModule._event_loop().
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError(f"{type(self).__name__}.on_jiffy not implemented")
 
-    async def on_idle(self, module: "Rfm9xSx127xModule") -> None:
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError(f"{type(self).__name__}.on_idle not implemented")
 
-    async def on_interrupt(self, gpio_pin: int, module: "Rfm9xSx127xModule") -> None:
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError(f"{type(self).__name__}.on_interrupt not implemented")
+
+
+    # PLAN-5 FIX (Issue 5): on_jiffy/on_idle/on_interrupt are not dispatched by the
+    # module's _event_loop() (only on_event is). These three lifecycle methods are
+    # reserved for future scheduler/timer callbacks (on_jiffy) and GPIO interrupt
+    # bridge handlers (on_interrupt). Any future dispatch site must pass the
+    # module-owned `blackboard` as the last positional argument. Cross-reference:
+    # rfm9x_sx127x_blackboard.py, rfm9x_sx127x_module.py.
 
 
 class ErrorState(Rfm9xSx127xMode):
@@ -506,9 +537,14 @@ class UnknownState(Rfm9xSx127xMode):
     # transition is a module context side-effect, not a state knowledge concern.
     # Cross-reference: rfm9x_sx127x_module.py request_reset_transition() (fix #1),
     # framework/events.py EventType.STATE_CHANGE, StateBits.RESET_STATE.
-    def on_entry(self, module: "Rfm9xSx127xModule") -> None:
+    # PLAN-3 FIX (Issue 3): UnknownState.on_entry widened to accept `blackboard` to
+    # match the base Rfm9xSx127xMode signature. Root cause: base lifecycle signatures
+    # gained a `blackboard` param (breaking API); overriding subclasses must widen
+    # identically or mypy --strict + LSP contract tests flag a signature mismatch.
+    # Cross-reference: rfm9x_sx127x_modes.py base class, rfm9x_sx127x_blackboard.py.
+    def on_entry(self, module: "Rfm9xSx127xModule", blackboard: "Blackboard") -> None:
         """Called when entering UNKNOWN_STATE - request automatic reset via module."""
-        super().on_entry(module)  # Parent logs the entry
+        super().on_entry(module, blackboard)  # Parent logs the entry
         # Delegate transition side-effect to module context
         module.request_reset_transition(reason="initial_reset")
 
@@ -519,20 +555,28 @@ class ResetState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.RESET_STATE
 
-    async def on_event(self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule") -> None:
+    async def on_event(
+        self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         """No-op by design: the event loop must survive dispatch into RESET_STATE.
 
         Buffering and waiter notification happen BEFORE this dispatch, so they are not lost even if dispatch fails.
         """
         pass
 
-    async def on_jiffy(self, module: "Rfm9xSx127xModule") -> None:
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError("ResetState does not handle jiffy events")
 
-    async def on_idle(self, module: "Rfm9xSx127xModule") -> None:
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError("ResetState does not handle idle events")
 
-    async def on_interrupt(self, gpio_pin: int, module: "Rfm9xSx127xModule") -> None:
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
         raise NotImplementedError("ResetState does not handle interrupt events")
 
 

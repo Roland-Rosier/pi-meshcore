@@ -105,3 +105,69 @@ async def test_request_reset_transition_accepts_custom_event_source() -> None:
     assert event.payload is not None
     assert event.payload.new_state == StateBits.RESET_STATE
     assert event.payload.reason == "custom_reset"
+
+
+def test_all_state_on_entry_on_exit_accept_blackboard() -> None:
+    """Verify every concrete state class accepts the blackboard parameter.
+
+    Plan-3 Fix widened the ``Rfm9xSx127xMode`` lifecycle signatures to take a
+    ``blackboard`` argument. Every concrete subclass (including the two overrides)
+    must be callable as ``on_entry(module, blackboard)`` / ``on_exit(module,
+    blackboard)`` without raising ``TypeError``.
+    """
+    from unittest.mock import MagicMock
+
+    from pi_lora.drivers.rfm9x_sx127x_blackboard import Blackboard
+    from pi_lora.drivers.rfm9x_sx127x_modes import (
+        ErrorState,
+        FskOokFsrxState,
+        FskOokFstxState,
+        FskOokRxState,
+        FskOokSleepState,
+        FskOokStandbyState,
+        FskOokTxState,
+        LoraCadState,
+        LoraFsrxState,
+        LoraFstxState,
+        LoraRxContinuousState,
+        LoraRxSingleState,
+        LoraSleepState,
+        LoraStandbyState,
+        LoraTxState,
+        NotARfm9xSx127xDeviceState,
+        ResetState,
+        UndefinedState,
+        UnknownState,
+    )
+
+    module = MagicMock()
+    module.get_spi_device_id.return_value = 0
+    module.get_ce_number.return_value = 0
+    bb = Blackboard()
+
+    all_states = [
+        ErrorState(),
+        NotARfm9xSx127xDeviceState(),
+        UndefinedState(),
+        UnknownState(),
+        ResetState(),
+        FskOokSleepState(),
+        LoraSleepState(),
+        FskOokStandbyState(),
+        LoraStandbyState(),
+        FskOokFstxState(),
+        LoraFstxState(),
+        FskOokFsrxState(),
+        LoraFsrxState(),
+        FskOokTxState(),
+        LoraTxState(),
+        FskOokRxState(),
+        LoraRxContinuousState(),
+        LoraRxSingleState(),
+        LoraCadState(),
+    ]
+
+    for state in all_states:
+        state.on_entry(module, bb)
+        state.on_exit(module, bb)
+
