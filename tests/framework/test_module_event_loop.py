@@ -24,6 +24,7 @@ import pytest
 from pi_lora.drivers.rfm9x_sx127x_modes import StateBits
 from pi_lora.framework.events import (
     EventType,
+    InterruptEvent,
     ModuleEvent,
     StateChangeEvent,
     StopMode,
@@ -115,7 +116,8 @@ class TestEventQueueProcessing:
         await asyncio.sleep(0.1)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        mock_state.on_event.assert_called_once_with(event, module, module._blackboard)
+        # Fix #4: TIMER dispatches to on_jiffy(module, blackboard), not on_event.
+        mock_state.on_jiffy.assert_called_once_with(module, module._blackboard)
 
     @pytest.mark.asyncio
     async def test_process_multiple_events_sequentially(
@@ -133,7 +135,10 @@ class TestEventQueueProcessing:
         await asyncio.sleep(0.2)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        assert mock_state.on_event.call_count == len(events)
+        # Fix #4: each event type routes to its dedicated lifecycle hook.
+        mock_state.on_jiffy.assert_called_once_with(module, module._blackboard)
+        mock_state.on_idle.assert_called_once_with(module, module._blackboard)
+        mock_state.on_interrupt.assert_called_once_with(0, module, module._blackboard)
 
 
 class TestQueueSizeGetter:
@@ -191,7 +196,8 @@ class TestPauseResume:
         await asyncio.sleep(0.1)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        mock_state.on_event.assert_called_once_with(event, module, module._blackboard)
+        # Fix #4: TIMER dispatches to on_jiffy(module, blackboard), not on_event.
+        mock_state.on_jiffy.assert_called_once_with(module, module._blackboard)
 
 
 class TestEventWaiters:
@@ -372,3 +378,112 @@ class TestScopeLimitations:
 
         final_state = module.get_current_state_name()
         assert initial_state == final_state
+
+
+class TestDispatch:
+    """Fix #4 dispatch: _event_loop routes each event type to its lifecycle hook."""
+
+    @pytest.mark.asyncio
+    async def test_timer_dispatches_on_jiffy(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(event_type=EventType.TIMER)
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Fix #4: TIMER -> on_jiffy(module, blackboard); on_event is not used.
+        mock_state.on_jiffy.assert_called_once_with(module, module._blackboard)
+        mock_state.on_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_idle_dispatches_on_idle(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(event_type=EventType.IDLE)
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Fix #4: IDLE -> on_idle(module, blackboard).
+        mock_state.on_idle.assert_called_once_with(module, module._blackboard)
+        mock_state.on_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_interrupt_dispatches_on_interrupt_with_gpio_pin(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(
+            event_type=EventType.INTERRUPT,
+            payload=InterruptEvent(gpio_pin=27),
+        )
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Fix #4: INTERRUPT -> on_interrupt(gpio_pin, module, blackboard); gpio_pin
+        # is extracted from the InterruptEvent payload.
+        mock_state.on_interrupt.assert_called_once_with(
+            27, module, module._blackboard
+        )
+        mock_state.on_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_interrupt_without_payload_dispatches_gpio_zero(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(event_type=EventType.INTERRUPT)
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # No InterruptEvent payload -> gpio_pin defaults to 0.
+        mock_state.on_interrupt.assert_called_once_with(
+            0, module, module._blackboard
+        )
+
+    @pytest.mark.asyncio
+    async def test_state_change_routes_to_set_current_state_not_on_event(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(
+            event_type=EventType.STATE_CHANGE,
+            payload=StateChangeEvent(
+                new_state=StateBits.LORA_SLEEP, reason="test"
+            ),
+        )
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Fix #4: STATE_CHANGE is handled by set_current_state() at module level;
+        # the mode's on_event() is never invoked on the mock_state spy (the state
+        # is replaced by the real LoraSleepState before any dispatch).
+        mock_state.on_event.assert_not_called()
+        assert module.get_current_state_name() == "LoraSleepState"
+
+    @pytest.mark.asyncio
+    async def test_command_dispatches_on_event(
+        self, module: Any, mock_state: AsyncMock
+    ) -> None:
+        await module.start_event_loop()
+        event = ModuleEvent(event_type=EventType.COMMAND)
+        await module.event_queue.put(event)
+
+        await asyncio.sleep(0.1)
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Fix #4: COMMAND falls into the generic branch -> on_event(event, ...).
+        mock_state.on_event.assert_called_once_with(
+            event, module, module._blackboard
+        )

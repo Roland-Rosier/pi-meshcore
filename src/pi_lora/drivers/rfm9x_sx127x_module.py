@@ -22,6 +22,7 @@ using a shared ``state_instances`` dictionary to avoid redundant object creation
 
 import asyncio
 import logging
+import os
 from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import suppress
@@ -42,6 +43,7 @@ from .spi.factory import SpiBusFactory
 # Cross-reference: framework/events.py StateChangeEvent, types.py StateBits.RESET_STATE
 from ..framework.events import (
     EventType,
+    InterruptEvent,
     ModuleEvent,
     StateChangeEvent,
     StopMode,
@@ -123,6 +125,14 @@ class Rfm9xSx127xModule:
         # raising AttributeError on the first call. Cross-reference: set_current_state()
         # (rfm9x_sx127x_module.py) assigns self.current_state_instance at the end.
         self.current_state_instance: Rfm9xSx127xMode | None = None
+        # PLAN-4 FIX (Item 6): Guard the load-bearing initialization ordering
+        # so accidental statement reordering is caught at runtime rather than
+        # surfacing as an AttributeError inside set_current_state().
+        # Order: state_instances -> _blackboard -> event_queue ->
+        # current_state_instance = None -> set_current_state().
+        # Cross-reference: KNOWN_DEFECTS.md §13.3, code_review-3.1.json finding 6.
+        assert self._blackboard is not None
+        assert self.event_queue is not None
         self.set_current_state(state)
 
         self.event_loop_task: asyncio.Task[None] | None = None
@@ -156,17 +166,34 @@ class Rfm9xSx127xModule:
     # ------------------------------------------------------------------
 
     async def init_spi_bus(self) -> None:
-        """Open the SPI bus using the injected factory."""
+        """Open the SPI bus using the injected factory.
+
+        SPI bus open failures are suppressed only for off-device testing
+        (``PI_LORA_ALLOW_NO_HARDWARE=true``); on real hardware the error propagates
+        so device-not-found / permission-denied / bus-in-use errors are not silently
+        masked. Cross-reference: KNOWN_DEFECTS.md §13.2, code_review-3.1.json
+        finding 5.
+        """
         if self._spi_factory is None:
             return
         self.spi_bus = self._spi_factory.create(
             bus=self.spi_device_id, device=self.ce_number
         )
-        with suppress(SpiBusError):
-            # Off-device (no real hardware): nothing to open, so the bus stays unopened and
-            # the auto-reset transition is still driven by the event loop. On real hardware
-            # open() succeeds and this branch never runs. Cross-reference: bus.py open().
+        # PLAN-4 FIX (Item 5): Replace `with suppress(SpiBusError)` (anti-pattern #3 in
+        # docs/patterns/exception_handling.md) with an explicit try/except so off-device
+        # test config (`PI_LORA_ALLOW_NO_HARDWARE=true`) is the only path that swallows the
+        # failure; on real hardware the error propagates. The `suppress` import remains used
+        # elsewhere (stop_event_loop() uses suppress(asyncio.CancelledError)) and is kept.
+        try:
             self.spi_bus.open()
+        except SpiBusError as exc:
+            if os.environ.get("PI_LORA_ALLOW_NO_HARDWARE", "false").lower() == "true":
+                logger.warning(
+                    "SPI bus open failed (suppressed for off-device testing): %s",
+                    exc,
+                )
+            else:
+                raise
 
     async def close_spi(self) -> None:
         """Close the SPI bus if one is open."""
@@ -328,7 +355,26 @@ class Rfm9xSx127xModule:
                         self.set_current_state(new_state)
 
                     if self.current_state_instance is not None:
-                        await self.current_state_instance.on_event(event, self, self._blackboard)
+                        # PLAN-4 FIX (Item 4): dispatch dedicated lifecycle hooks based on
+                        # event type. TIMER events drive on_jiffy (scheduler/timer callbacks),
+                        # IDLE events drive on_idle (IdlePacer), INTERRUPT events drive
+                        # on_interrupt (InterruptBridge, gpio_pin from InterruptEvent payload).
+                        # on_event handles only STATE_CHANGE/COMMAND/generic events. Hooks that
+                        # raise NotImplementedError (e.g. ResetState) are caught by the enclosing
+                        # except block, logged, and the loop continues — no crash. Cross-reference:
+                        # rfm9x_sx127x_modes.py on_jiffy/on_idle/on_interrupt, code_review-3.1.json
+                        # finding 4.
+                        if event.event_type == EventType.TIMER:
+                            await self.current_state_instance.on_jiffy(self, self._blackboard)
+                        elif event.event_type == EventType.IDLE:
+                            await self.current_state_instance.on_idle(self, self._blackboard)
+                        elif event.event_type == EventType.INTERRUPT:
+                            gpio_pin: int = 0
+                            if isinstance(event.payload, InterruptEvent):
+                                gpio_pin = event.payload.gpio_pin
+                            await self.current_state_instance.on_interrupt(gpio_pin, self, self._blackboard)
+                        else:
+                            await self.current_state_instance.on_event(event, self, self._blackboard)
                 except Exception:
                     logger.exception(
                         "Event dispatch failed for event_type=%s; continuing loop",

@@ -15,6 +15,7 @@
 """Tests for ``Rfm9xSx127xModule`` state management context."""
 
 import gc
+import os
 import unittest.mock
 
 import pytest
@@ -24,8 +25,12 @@ from pi_lora.drivers.rfm9x_sx127x_modes import (
     StateBits,
     UnknownState,
 )
-from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
+from pi_lora.drivers.rfm9x_sx127x_module import (
+    Rfm9xSx127xModule,
+    logger as rfm9x_module_logger,
+)
 from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
+from pi_lora.drivers.spi.bus import SpiBusError
 from pi_lora.framework.events import (
     EventType,
     is_state_change_event,
@@ -326,3 +331,59 @@ class TestUnknownStateAutoTransition:
         assert event.payload is not None
         assert event.payload.new_state == StateBits.RESET_STATE
         assert event.payload.reason == "custom_reset"
+
+
+class TestInitSpiBusSuppression:
+    """Fix #5: init_spi_bus() conditional suppression of SpiBusError."""
+
+    @pytest.mark.asyncio
+    async def test_init_spi_bus_happy_path_opends_bus(self) -> None:
+        factory = MockSpiBusFactory()
+        radio_config = _make_radio_config()
+        module = Rfm9xSx127xModule(
+            radio_config, StateBits.FSK_OOK_SLEEP, spi_factory=factory
+        )
+        module.spi_device_id = 0
+        await module.init_spi_bus()
+        # open() succeeded -> bus opened, no exception.
+        assert module.spi_bus is not None
+        assert module.spi_bus._opened is True  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_init_spi_bus_re_raises_spi_bus_error_without_flag(self) -> None:
+        # Default behavior (no PI_LORA_ALLOW_NO_HARDWARE): fail-fast, re-raise.
+        factory = unittest.mock.MagicMock()
+        factory.create.return_value.open.side_effect = SpiBusError(
+            "device not found"
+        )
+        radio_config = _make_radio_config()
+        module = Rfm9xSx127xModule(
+            radio_config, StateBits.FSK_OOK_SLEEP, spi_factory=factory
+        )
+        module.spi_device_id = 0
+        with pytest.raises(SpiBusError):
+            await module.init_spi_bus()
+
+    @pytest.mark.asyncio
+    async def test_init_spi_bus_suppresses_spi_bus_error_with_flag(self) -> None:
+        # PI_LORA_ALLOW_NO_HARDWARE=true -> suppress SpiBusError, log a warning.
+        with unittest.mock.patch.dict(
+            os.environ, {"PI_LORA_ALLOW_NO_HARDWARE": "true"}
+        ):
+            factory = unittest.mock.MagicMock()
+            factory.create.return_value.open.side_effect = SpiBusError(
+                "device not found"
+            )
+            radio_config = _make_radio_config()
+            module = Rfm9xSx127xModule(
+                radio_config, StateBits.FSK_OOK_SLEEP, spi_factory=factory
+            )
+            module.spi_device_id = 0
+            with unittest.mock.patch.object(
+                rfm9x_module_logger, "warning"
+            ) as mock_warning:
+                await module.init_spi_bus()
+            # Suppressed: no exception, exactly one warning logged.
+            mock_warning.assert_called_once()
+            # create() ran before open(), so the bus reference was still assigned.
+            assert module.spi_bus is not None

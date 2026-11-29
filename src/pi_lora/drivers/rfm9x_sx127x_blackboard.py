@@ -62,7 +62,15 @@ class Blackboard:
         return self._store.get(key, default)
 
     def get_typed(self, key: str, type_: type[T]) -> T | None:
-        """Retrieve value by key with runtime type check."""
+        """Retrieve value by key with runtime type check.
+
+        Note: ``isinstance()`` cannot validate generic type parameters
+        (e.g. ``list[str]``, ``dict[str, int]``, ``Optional[int]``) due to
+        Python type erasure. ``isinstance([1, 2], list[str])`` returns ``True``
+        even though the elements are ints, not strings. The blackboard is
+        designed for simple state tracking (enum values, ints, strings) and
+        callers should restrict stored values to non-generic types.
+        """
         value = self._store.get(key)
         if isinstance(value, type_):
             return value

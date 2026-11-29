@@ -472,14 +472,11 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
         """Default no-op handler. Concrete states override."""
         pass
 
-    # PLAN-5 FIX (Issue 5): on_jiffy/on_idle/on_interrupt dispatched with blackboard.
-    # Root cause: base signatures gained a `blackboard` param; any external dispatch
-    # site must pass it. Cross-reference: rfm9x_sx127x_blackboard.py.
-    #
-    # Reserved for future use: these hooks are dispatched by scheduler/timer
-    # callbacks (on_jiffy / on_idle) and GPIO interrupt bridge handlers
-    # (on_interrupt). Callers must pass the owning module and the blackboard as
-    # the LAST positional argument. Not yet wired into Rfm9xSx127xModule._event_loop().
+    # PLAN-4 FIX (Issue 4): on_jiffy/on_idle/on_interrupt dispatched by
+    # Rfm9xSx127xModule._event_loop() based on event type (TIMER/IDLE/INTERRUPT).
+    # Root cause: base signatures gained a `blackboard` param; the hooks are now
+    # real dispatch targets, not dead code. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
@@ -496,12 +493,12 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
         raise NotImplementedError(f"{type(self).__name__}.on_interrupt not implemented")
 
 
-    # PLAN-5 FIX (Issue 5): on_jiffy/on_idle/on_interrupt are not dispatched by the
-    # module's _event_loop() (only on_event is). These three lifecycle methods are
-    # reserved for future scheduler/timer callbacks (on_jiffy) and GPIO interrupt
-    # bridge handlers (on_interrupt). Any future dispatch site must pass the
-    # module-owned `blackboard` as the last positional argument. Cross-reference:
-    # rfm9x_sx127x_blackboard.py, rfm9x_sx127x_module.py.
+    # PLAN-4 FIX (Issue 4): on_jiffy/on_idle/on_interrupt are dispatched by the
+    # module's _event_loop() based on event type. Callers pass the module-owned
+    # `blackboard` as the last positional argument. Hooks raising
+    # NotImplementedError (e.g. ResetState) are caught by the event loop's
+    # except block and logged; the loop continues. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
 
 
 class ErrorState(Rfm9xSx127xMode):
