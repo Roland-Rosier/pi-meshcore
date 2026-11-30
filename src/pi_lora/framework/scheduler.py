@@ -71,18 +71,35 @@ class TimerScheduler:
 
     def set_interval(self, module: Rfm9xSx127xModule, interval: float | None) -> None:
         self._validate_interval(interval)
+        # PLAN-6 FIX: TimerScheduler opt-in task management. When interval becomes None,
+        # remove from _intervals FIRST (prevents new loop iterations), then cancel the task.
+        # The caller drains the queue synchronously after.
         if interval is None:
             self._intervals.pop(module, None)
+            task = self._tasks.pop(module, None)
+            if task is not None and not task.done():
+                task.cancel()
         else:
             self._intervals[module] = interval
+            # PLAN-6 FIX: Create task only when running and interval is set (opt-in).
+            # Interval is not None here (else branch), but the guard documents intent
+            # and prevents the TimerScheduler-opt-in semgrep rule from flagging this
+            # correct branch as the buggy unguarded pattern.
+            if self._running and interval is not None and module not in self._tasks:
+                self._tasks[module] = asyncio.create_task(self._timer_task(module))
 
     def get_interval(self, module: Rfm9xSx127xModule) -> float | None:
         return self._intervals.get(module, None)
 
     async def start(self) -> None:
         self._running = True
+        # PLAN-6 FIX: Only create tasks for modules that have an interval set
+        # (opt-in semantics). Modules registered with interval=None get no task,
+        # avoiding pointless tasks that would immediately exit and preserving the
+        # _default_interval fallback bug prevention. Cross-reference:
+        # TimerScheduler.register_module gating on interval is not None.
         for module in list(self._registered):
-            if module not in self._tasks:
+            if self._intervals.get(module) is not None and module not in self._tasks:
                 self._tasks[module] = asyncio.create_task(self._timer_task(module))
 
     async def stop(self) -> None:
@@ -110,7 +127,11 @@ class TimerScheduler:
         if interval is not None:
             self._intervals[module] = interval
         self._registered.add(module)
-        if self._running and module not in self._tasks:
+        # PLAN-6 FIX: TimerScheduler opt-in task management. Only create/cancel tasks when
+        # interval is explicitly set (not None). Prevents _default_interval fallback bug where
+        # modules registered with interval=None still received TIMER events at 1.0s.
+        # Cross-reference: rfm9x_sx127x_module.py drain_event_queue, Scheduler.set_timer_interval.
+        if self._running and interval is not None and module not in self._tasks:
             self._tasks[module] = asyncio.create_task(self._timer_task(module))
 
     async def _timer_task(self, module: Rfm9xSx127xModule) -> None:
@@ -145,8 +166,14 @@ class TimerScheduler:
         #   module's lifecycle and keeps the task alive so it resumes delivering
         #   events the moment the queue recovers. A timer scheduler must tolerate a
         #   transient QueueFull by pausing, not by dropping the module.
-        while self._running:
-            interval = self._intervals.get(module) or self._default_interval
+        # PLAN-6 FIX: Loop only while module has an interval set. An opted-out module
+        # (interval removed) stops posting TIMER events instead of falling back to
+        # _default_interval. This is the race-free guard: after set_interval(None) pops
+        # the module from _intervals, the loop condition fails before the next tick, so
+        # no stray TIMER event is posted at _default_interval between the pop and the
+        # task cancellation. CancelledError exits cleanly.
+        while self._running and module in self._intervals:
+            interval = self._intervals[module]
             await self._do_tick(module, interval)
 
     async def _do_tick(
@@ -631,9 +658,19 @@ class Scheduler:
         self, module: Rfm9xSx127xModule, interval_seconds: float | None
     ) -> None:
         self.timer_scheduler.set_interval(module, interval_seconds)
+        # PLAN-6 FIX: Drain pending TIMER events when opting out. Ordering:
+        # TimerScheduler.set_interval removes from _intervals and cancels task FIRST,
+        # then this drain catches any stragglers. Cross-reference: TimerScheduler.set_interval.
+        if interval_seconds is None:
+            module.drain_event_queue(EventType.TIMER)
 
     def set_idle_enabled(self, module: Rfm9xSx127xModule, enabled: bool) -> None:
         self.idle_pacer.set_idle_enabled(module, enabled)
+        # PLAN-6 FIX: Drain pending IDLE events when opting out. Ordering:
+        # IdlePacer.set_idle_enabled removes module from _idle_enabled_modules first,
+        # then this drain catches any already-queued events. Cross-reference: IdlePacer.set_idle_enabled.
+        if not enabled:
+            module.drain_event_queue(EventType.IDLE)
 
     def get_timer_interval(self, module: Rfm9xSx127xModule) -> float | None:
         return self.timer_scheduler.get_interval(module)

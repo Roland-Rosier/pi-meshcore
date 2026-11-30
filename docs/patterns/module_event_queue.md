@@ -220,6 +220,9 @@ def __init__(...):
 | `get_last_event(type)` | Most recent or `None` |
 | `get_event_queue_size()` | Pending count |
 | `request_reset_transition(reason, source)` | Queue `RESET_STATE` (used by `UnknownState`) |
+| `drain_event_queue(event_type)` | Synchronously drain all events of given type from event queue; returns drained events; preserves order of remaining events |
+
+When timer/idle is disabled via `Scheduler.set_timer_interval(None)` / `set_idle_enabled(False)`, the scheduler automatically calls `drain_event_queue` to prevent delivery of stale events to states that don't handle them.
 
 ---
 

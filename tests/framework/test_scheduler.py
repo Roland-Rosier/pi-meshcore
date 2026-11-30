@@ -247,19 +247,13 @@ class TestTimerScheduler:
 
     @pytest.mark.asyncio
     async def test_timer_task_default_interval_applies_backoff(self) -> None:
-        # CR-5 FIX: the default interval path (module not registered with a
-        # custom interval, so ``interval is None`` resolved to
-        # ``_default_interval``) must ALSO apply exponential backoff. Plan-11
-        # skipped backoff here, reintroducing unbounded error spam.
-        class _AlwaysFailingQueue:
-            async def put(self, item: object) -> None:
-                raise RuntimeError("event_queue full")
-
-            async def get(self) -> object:
-                return None
-
+        # Plan-6 FIX (opt-in semantics): a module registered with interval=None has
+        # no timer task and does NOT loop in _timer_task. The _default_interval
+        # fallback is eliminated — no TIMER events are posted for opted-out modules,
+        # which is the regression the Plan-6 drain fix targets. The CR-5 fallback
+        # (Plan-11) no longer applies under opt-in: None-interval modules are inert.
         module = MagicMock()
-        module.event_queue = _AlwaysFailingQueue()
+        module.event_queue = MagicMock()
         ts = TimerScheduler(default_interval=0.01)
         ts.register_module(module, None)
         assert ts.get_interval(module) is None
@@ -269,17 +263,14 @@ class TestTimerScheduler:
 
         async def fake_sleep(seconds: float) -> None:
             recorded.append(seconds)
-            if len(recorded) >= 6:
-                ts._running = False
 
         with patch("asyncio.sleep", side_effect=fake_sleep):
             await ts._timer_task(module)
 
-        # Same exponential backoff as the custom interval path: min(2 ** k, 60).
-        expected = [min(2 ** i, 60) for i in range(1, 7)]
-        assert recorded == expected
-        assert ts._failure_counts.get(module) == 6
-        assert ts._last_failure_log.get(module) is not None
+        # Opt-in: no interval set means no loop iterations, no backoff, no events.
+        assert recorded == []
+        assert ts._failure_counts.get(module, 0) == 0
+        assert ts._last_failure_log.get(module) is None
 
     @pytest.mark.asyncio
     async def test_timer_task_custom_interval_backoff_matches_formula(

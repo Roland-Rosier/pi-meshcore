@@ -1,0 +1,16 @@
+rules:
+  - id: timerscheduler-opt-in
+    pattern: |
+      if self._running and $MODULE not in self._tasks:
+          self._tasks[$MODULE] = asyncio.create_task(self._timer_task($MODULE))
+    message: >-
+      TimerScheduler task creation missing interval=None guard. A module registered
+      with interval=None still gets a TIMER task at _default_interval, reintroducing
+      the unbounded TIMER event spam bug. Opt-in requires gating task creation on
+      'interval is not None'. Cross-reference: framework/scheduler.py TimerScheduler.register_module.
+    severity: ERROR
+    languages: [python]
+    metadata:
+      category: custom
+      technology:
+        - python

@@ -487,3 +487,104 @@ class TestDispatch:
         mock_state.on_event.assert_called_once_with(
             event, module, module._blackboard
         )
+
+
+class TestEventQueueDrain:
+    """Verify drain_event_queue removes specific event types, FIFO order, and preserves the remainder."""
+
+    def test_drain_timer_events(self, module: Any) -> None:
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.COMMAND))
+
+        drained = module.drain_event_queue(EventType.TIMER)
+
+        assert len(drained) == 2
+        assert all(ev.event_type == EventType.TIMER for ev in drained)
+
+        remaining = module.drain_event_queue(EventType.COMMAND)
+        assert len(remaining) == 1
+
+        remaining_idle = module.drain_event_queue(EventType.IDLE)
+        assert len(remaining_idle) == 1
+        assert module.get_event_queue_size() == 0
+
+    def test_drain_idle_events(self, module: Any) -> None:
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
+
+        drained = module.drain_event_queue(EventType.IDLE)
+
+        assert len(drained) == 2
+        assert all(ev.event_type == EventType.IDLE for ev in drained)
+
+        drained_timer = module.drain_event_queue(EventType.TIMER)
+        assert len(drained_timer) == 1
+        assert drained_timer[0].event_type == EventType.TIMER
+        assert module.get_event_queue_size() == 0
+
+    def test_drain_empty_queue(self, module: Any) -> None:
+        drained = module.drain_event_queue(EventType.TIMER)
+        assert drained == []
+        assert module.get_event_queue_size() == 0
+
+    def test_drain_no_matching_events(self, module: Any) -> None:
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.COMMAND))
+
+        drained = module.drain_event_queue(EventType.TIMER)
+
+        assert drained == []
+        assert module.get_event_queue_size() == 1
+
+
+class TestSchedulerOptInDrain:
+    """Verify Scheduler.set_timer_interval(module, None) drains TIMER and Scheduler.set_idle_enabled(module, False) drains IDLE."""
+
+    @staticmethod
+    def _count_in_queue(module: Any, event_type: EventType) -> int:
+        drained = module.drain_event_queue(event_type)
+        for ev in drained:
+            module.event_queue.put_nowait(ev)
+        return len(drained)
+
+    @pytest.mark.asyncio
+    async def test_set_timer_interval_none_drains_queue(
+        self, module: Any
+    ) -> None:
+        from pi_lora.framework.scheduler import Scheduler
+
+        sched = Scheduler()
+        await sched.start()
+        sched.register_module(module, timer_interval=1.0)
+
+        await asyncio.sleep(0.15)
+        assert self._count_in_queue(module, EventType.TIMER) > 0
+
+        # PLAN-6 FIX: opting out of the timer interval drains pending TIMER events.
+        sched.set_timer_interval(module, None)
+
+        assert self._count_in_queue(module, EventType.TIMER) == 0
+
+        await sched.stop()
+
+    @pytest.mark.asyncio
+    async def test_set_idle_enabled_false_drains_queue(
+        self, module: Any
+    ) -> None:
+        from pi_lora.framework.scheduler import Scheduler
+
+        sched = Scheduler()
+        await sched.start()
+        sched.register_module(module, timer_interval=None, idle_enabled=True)
+
+        await asyncio.sleep(0.15)
+        assert self._count_in_queue(module, EventType.IDLE) > 0
+
+        # PLAN-6 FIX: disabling idle drains pending IDLE events.
+        sched.set_idle_enabled(module, False)
+
+        assert self._count_in_queue(module, EventType.IDLE) == 0
+
+        await sched.stop()

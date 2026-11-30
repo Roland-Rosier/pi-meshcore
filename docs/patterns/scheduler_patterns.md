@@ -123,6 +123,22 @@ class TimerScheduler:
         )
 ```
 
+**Note:** The code block above is a stale illustration of the pre-Plan-5 design. The current implementation uses `self._intervals: dict[Rfm9xSx127xModule, float]` (not `_modules`) and `self._registered: set[Rfm9xSx127xModule]`. `register_module(module, interval)` stores the interval only when `interval is not None` and creates a task only when `interval is not None` and the scheduler is running. `set_interval(module, None)` removes the module from `_intervals` and cancels its task. `_timer_task` loops only while `module in self._intervals`.
+
+### 1b. TimerScheduler Opt-In Task Management (Plan-6)
+
+**Root cause bug:** In the pre-Plan-6 design, `register_module(module, interval=None)` added the module to `_registered` but not `_intervals`, and the timer task looped on `self._running` while computing the interval via `_intervals.get(module) or _default_interval`. An unregistered/`None` interval therefore fell back to `_default_interval` (1.0s), so opted-out modules kept posting TIMER events — reintroducing unbounded error spam and delivering TIMER events to transitional states (e.g. `ResetState`) that don't handle them, raising `NotImplementedError`.
+
+**Fix (opt-in semantics):**
+1. `register_module` gates task creation on `interval is not None` — no task is created for `None` intervals.
+2. `set_interval(module, None)` removes the module from `_intervals` first, then cancels the task.
+3. `_timer_task` loops only while `module in self._intervals` — an opted-out module stops posting TIMER events instead of falling back to `_default_interval`.
+4. `Scheduler.set_timer_interval(module, None)` / `set_idle_enabled(module, False)` call `module.drain_event_queue(EventType.TIMER / EventType.IDLE)` after the scheduler component updates, draining any events already queued so they are not delivered to the new state.
+
+**Ordering (race-free):** remove from `_intervals` → cancel task → sync drain. The task's loop condition fails at its next await point before the next tick, so no stray TIMER event is posted between the `_intervals` pop and the task cancellation.
+
+**Regeneration prevention:** the semgrep rule `timerscheduler-opt-in` (`.semgrep/rules/timerscheduler-opt-in.yaml`) flags the unguarded `if self._running and module not in self._tasks:` task-creation pattern without the `interval is not None` guard, preventing reintroduction of the fallback.
+
 ---
 
 ### 2. IdlePacer — Rate-Limited Idle Events

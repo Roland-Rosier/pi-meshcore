@@ -344,7 +344,8 @@ When a bug is found and fixed:
 | `application_lifecycle_guard.yaml` | 3 | Prevent lifecycle races |
 | `module_manager_guard.yaml` | 3 | Prevent rollback bugs |
 | `spi_lock_guard.yaml` | 2 | Prevent SPI lock misuse |
-| **Total** | **16** | |
+| `timerscheduler-opt-in.yaml` | 1 | Prevent TimerScheduler unguarded task creation (interval=None fallback) |
+| **Total** | **17** | |
 
 ---
 

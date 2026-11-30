@@ -461,6 +461,38 @@ class Rfm9xSx127xModule:
         buffer = self._event_buffer.get(event_type)
         return buffer[-1] if buffer else None
 
+    def drain_event_queue(self, event_type: EventType) -> list[ModuleEvent[Any]]:
+        """Drain all events of the given type from the event queue.
+
+        Returns the drained events. Remaining events are re-queued in order.
+        Safe to call from the event loop thread (uses get_nowait/put_nowait).
+
+        Args:
+            event_type: The EventType to drain (TIMER, IDLE, etc.)
+
+        Returns:
+            List of drained ModuleEvent instances.
+        """
+        drained: list[ModuleEvent[Any]] = []
+        remaining: list[ModuleEvent[Any]] = []
+
+        # Drain entire queue, filtering by event_type
+        while True:
+            try:
+                event = self.event_queue.get_nowait()
+                if event.event_type == event_type:
+                    drained.append(event)
+                else:
+                    remaining.append(event)
+            except asyncio.QueueEmpty:
+                break
+
+        # Re-queue remaining events in original order
+        for event in remaining:
+            self.event_queue.put_nowait(event)
+
+        return drained
+
     # PLAN-5 FIX (Issue 2): Add set_scheduler_registration()/get_scheduler_registration()
     # so ModuleManager can register the scheduler with the module's blackboard after
     # scheduler.register_module(). Root cause: state classes had no access to scheduler

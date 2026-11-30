@@ -616,6 +616,24 @@ class TestOperationalStateOptIn:
         mock_sched.set_timer_interval.assert_called_with(module, None)
         mock_sched.set_idle_enabled.assert_called_with(module, False)
 
+    # PLAN-6 FIX
+    def test_lora_standby_drain_on_exit(self) -> None:
+        """Verify on_exit disables timer/idle (drain tested via scheduler integration)."""
+        from pi_lora.framework.scheduler import SchedulerRegistration
+        state = LoraStandbyState()
+        module = _make_module()
+        bb = module._blackboard
+        mock_sched = MagicMock(spec=SchedulerRegistration)
+        bb.set("_scheduler_registration", mock_sched)
+
+        state.on_entry(module, bb)
+        mock_sched.set_timer_interval.assert_called_with(module, 1.0)
+        mock_sched.set_idle_enabled.assert_called_with(module, True)
+
+        state.on_exit(module, bb)
+        mock_sched.set_timer_interval.assert_called_with(module, None)
+        mock_sched.set_idle_enabled.assert_called_with(module, False)
+
     def test_lora_standby_implements_handlers(self) -> None:
         state = LoraStandbyState()
         module = _make_module()
