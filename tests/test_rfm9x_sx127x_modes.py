@@ -52,9 +52,11 @@ from pi_lora.drivers.rfm9x_sx127x_modes import (
 
 def _make_module() -> MagicMock:
     """Lightweight mock module exposing the getters used by on_entry/on_exit logging."""
+    from pi_lora.drivers.rfm9x_sx127x_blackboard import Blackboard
     module = MagicMock()
     module.get_spi_device_id.return_value = 0
     module.get_ce_number.return_value = 0
+    module._blackboard = Blackboard()  # PLAN-5 FIX (Issue 6): real blackboard for state tests.
     return module
 
 
@@ -593,3 +595,31 @@ class TestRegisterLayout:
 
     def test_reg_modem_stat_mask(self) -> None:
         assert RegisterLayout.RegModemStat.MASK_STAT == 0xFFFF
+
+
+class TestOperationalStateOptIn:
+    """Fix #6 opt-in event dispatch: operational states enable timer/idle and implement handlers."""
+
+    def test_lora_standby_enables_timer_and_idle(self) -> None:
+        from pi_lora.framework.scheduler import SchedulerRegistration
+        state = LoraStandbyState()
+        module = _make_module()
+        bb = module._blackboard
+        mock_sched = MagicMock(spec=SchedulerRegistration)
+        bb.set("_scheduler_registration", mock_sched)
+
+        state.on_entry(module, bb)
+        mock_sched.set_timer_interval.assert_called_once_with(module, 1.0)
+        mock_sched.set_idle_enabled.assert_called_once_with(module, True)
+
+        state.on_exit(module, bb)
+        mock_sched.set_timer_interval.assert_called_with(module, None)
+        mock_sched.set_idle_enabled.assert_called_with(module, False)
+
+    def test_lora_standby_implements_handlers(self) -> None:
+        state = LoraStandbyState()
+        module = _make_module()
+        bb = module._blackboard
+        asyncio.run(state.on_jiffy(module, bb))
+        asyncio.run(state.on_idle(module, bb))
+        asyncio.run(state.on_interrupt(0, module, bb))

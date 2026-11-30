@@ -105,3 +105,15 @@ def test_no_direct_context_manager() -> None:
             pass  # Expected — no __aenter__/__aexit__ methods exist
 
     asyncio.run(_coro())
+
+
+def test_is_initialized_returns_true_after_acquire() -> None:
+    """is_initialized() reports True once the lock is lazily created."""
+    lock = LazyAsyncLock()
+    assert lock.is_initialized() is False
+
+    async def _acquire() -> None:
+        await lock.acquire()
+
+    asyncio.run(_acquire())
+    assert lock.is_initialized() is True

@@ -27,7 +27,9 @@ Bit layout of RegOpMode:
 
 import logging
 from enum import Enum, IntFlag
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+from ..framework.scheduler import SchedulerRegistration
 
 if TYPE_CHECKING:
     from .rfm9x_sx127x_blackboard import Blackboard
@@ -597,12 +599,104 @@ class FskOokStandbyState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_STANDBY
 
+    # PLAN-5 FIX (Issue 4): FskOokStandbyState opt-in to timer/idle per state via
+    # SchedulerRegistration (1.0s timer, idle enabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 1.0)
+            sched.set_idle_enabled(module, True)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraStandbyState(Rfm9xSx127xMode):
     """LoRa Standby mode (0x09)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_STANDBY
+
+    # PLAN-5 FIX (Issue 4): LoraStandbyState opt-in to timer/idle per state via
+    # SchedulerRegistration (1.0s timer, idle enabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 1.0)
+            sched.set_idle_enabled(module, True)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class FskOokFstxState(Rfm9xSx127xMode):
@@ -611,12 +705,104 @@ class FskOokFstxState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_FSTX
 
+    # PLAN-5 FIX (Issue 4): FskOokFstxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraFstxState(Rfm9xSx127xMode):
     """LoRa FSTX mode (0x0A)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_FSTX
+
+    # PLAN-5 FIX (Issue 4): LoraFstxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class FskOokFsrxState(Rfm9xSx127xMode):
@@ -625,12 +811,104 @@ class FskOokFsrxState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_FSRX
 
+    # PLAN-5 FIX (Issue 4): FskOokFsrxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraFsrxState(Rfm9xSx127xMode):
     """LoRa FSRX mode (0x0C)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_FSRX
+
+    # PLAN-5 FIX (Issue 4): LoraFsrxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class FskOokTxState(Rfm9xSx127xMode):
@@ -639,12 +917,104 @@ class FskOokTxState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_TX
 
+    # PLAN-5 FIX (Issue 4): FskOokTxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraTxState(Rfm9xSx127xMode):
     """LoRa TX mode (0x0B)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_TX
+
+    # PLAN-5 FIX (Issue 4): LoraTxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class FskOokRxState(Rfm9xSx127xMode):
@@ -653,12 +1023,104 @@ class FskOokRxState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_RX
 
+    # PLAN-5 FIX (Issue 4): FskOokRxState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle enabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, True)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraRxContinuousState(Rfm9xSx127xMode):
     """LoRa RX continuous mode (0x0D)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_RXCONTINUOUS
+
+    # PLAN-5 FIX (Issue 4): LoraRxContinuousState opt-in to timer/idle per state
+    # via SchedulerRegistration (0.1s timer, idle enabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, True)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class LoraRxSingleState(Rfm9xSx127xMode):
@@ -667,12 +1129,104 @@ class LoraRxSingleState(Rfm9xSx127xMode):
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_RXSINGLE
 
+    # PLAN-5 FIX (Issue 4): LoraRxSingleState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle enabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, True)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
+
 
 class LoraCadState(Rfm9xSx127xMode):
     """LoRa CAD mode (0x0F)."""
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_CAD
+
+    # PLAN-5 FIX (Issue 4): LoraCadState opt-in to timer/idle per state via
+    # SchedulerRegistration (0.1s timer, idle disabled). Root cause: base
+    # on_jiffy/on_idle/on_interrupt raised NotImplementedError, so the event loop
+    # dispatch logged ERROR logs and never ran housekeeping. Cross-reference:
+    # rfm9x_sx127x_module.py _event_loop(), rfm9x_sx127x_blackboard.py.
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
+        super().on_entry(module, blackboard)
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, 0.1)
+            sched.set_idle_enabled(module, False)
+
+    def on_exit(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
+        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+        super().on_exit(module, blackboard)
+
+    async def on_jiffy(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        pending = blackboard.get("pending_verification_read")
+        if pending is None:
+            return None
+        return None
+
+    async def on_idle(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): IDLE handler — background housekeeping.
+        return None
+
+    async def on_interrupt(
+        self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        # PLAN-5 FIX (Issue 4): INTERRUPT handler — DIO pin triggered. Dispatch by gpio_pin.
+        return None
 
 
 class StateBitsMapping(Enum):

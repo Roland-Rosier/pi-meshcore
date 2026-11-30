@@ -34,6 +34,29 @@ for p in (*proto_params, *impl_params):
 | `EventHandler` | `src/pi_lora/framework/events.py` | `tests/contracts/test_spi_bus_contract.py` ✅ |
 | `SchedulerRegistration` | `src/pi_lora/framework/scheduler.py` | `tests/contracts/test_spi_bus_contract.py` ✅ |
 
+## Plan-5: SchedulerRegistration is `@runtime_checkable`
+
+> Plan-5: `SchedulerRegistration` in `src/pi_lora/framework/scheduler.py` is declared with `@runtime_checkable`. States access it via the Blackboard key `'_scheduler_registration'` rather than a direct scheduler reference.
+
+- `@runtime_checkable` allows `isinstance(obj, SchedulerRegistration)` to guard the Blackboard access safely, even when the scheduler is absent (`None`).
+- `Rfm9xSx127xModule.set_scheduler_registration()` stores the scheduler on the module's Blackboard under `'_scheduler_registration'`; `get_scheduler_registration()` reads it back.
+- Operational states opt in via `blackboard.get("_scheduler_registration")` → `set_timer_interval()`/`set_idle_enabled()`.
+
+**Anti-pattern (LSP / access violation)**:
+```python
+# WRONG — couples the mode to a concrete scheduler object
+def on_entry(self, module: Rfm9xSx127xModule) -> None:
+    module.scheduler.set_timer_interval(30.0)
+```
+
+**Correct pattern (Plan-5)**:
+```python
+def on_entry(self, module: Rfm9xSx127xModule) -> None:
+    sched: SchedulerRegistration | None = module.blackboard.get("_scheduler_registration")
+    if sched is not None and isinstance(sched, SchedulerRegistration):
+        sched.set_timer_interval(30.0)  # opt-in TIMER
+```
+
 ## Reference
 
 - Fixed defect: `SpiBus` protocol signature mismatch (R-2) — protocol relaxed to `open(self, bus: int | None = None, device: int | None = None)` to mirror `RealSpiBus.open`, closing the LSP violation. Verified by `test_protocol_signature_matches_implementation` in `tests/contracts/test_spi_bus_contract.py`.

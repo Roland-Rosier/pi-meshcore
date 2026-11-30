@@ -220,6 +220,8 @@ Every plan that introduces/changes patterns must update `docs/`:
 - `concurrency_patterns.md` — new anti-patterns
 - `protocol_contracts.md` — new LSP requirements
 
+> **Plan-5 (opt-in event dispatch)**: When scheduler registration flips from opt-out to opt-in, update `docs/patterns/scheduler_patterns.md` (default `timer_interval=None`, `idle_enabled=False`, `SchedulerRegistration` Protocol usage via `set_timer_interval()`/`set_idle_enabled()`) and `docs/patterns/module_event_queue.md` (TIMER/IDLE opt-in per state; transitional states stay inert), plus `protocol_contracts.md` (`SchedulerRegistration` now `@runtime_checkable`, accessed via `blackboard.get("_scheduler_registration")`).
+
 ### 3. Sign-Off Gates
 
 No plan approved without:

@@ -6,6 +6,37 @@ The `Scheduler` (`src/pi_lora/framework/scheduler.py`) coordinates timer tasks, 
 
 ---
 
+### Plan-5 Opt-in Model (Behavior Change)
+
+> Plan-5: scheduler registration flipped from opt-out (timer/idle ON by default) to opt-in (OFF by default). Timer/IDLE events are only emitted to modules that explicitly opt in via `SchedulerRegistration`.
+
+- `module_manager.load_from_config()` now calls `scheduler.register_module(module, timer_interval=None, idle_enabled=False, ...)`.
+- `TimerScheduler.register_module()` treats `interval=None` as "no timer task" — it does **NOT** fall back to `self._default_interval` for an unregistered module.
+- `IdlePacer.enable_idle()` is only invoked for modules that set `idle_enabled=True`.
+- Operational states opt in by reading the scheduler from the Blackboard and calling `set_timer_interval()`/`set_idle_enabled()`.
+
+#### SchedulerRegistration Protocol Usage
+
+```python
+# Plan-5: states access the scheduler via the Blackboard key
+# '_scheduler_registration' and opt in via set_timer_interval()/set_idle_enabled().
+from pi_lora.framework.scheduler import SchedulerRegistration
+
+state: Rfm9xSx127xMode = self.current_state_instance
+sched: SchedulerRegistration | None = blackboard.get("_scheduler_registration")
+if sched is not None:
+    sched.set_timer_interval(interval_seconds=30.0)  # opt-in TIMER
+    sched.set_idle_enabled(True)                     # opt-in IDLE
+```
+
+- The scheduler is stored on the module's Blackboard under key `'_scheduler_registration'` by `Rfm9xSx127xModule.set_scheduler_registration()`.
+- Access is via `blackboard.get("_scheduler_registration")` — never a direct scheduler reference on the mode.
+- `SchedulerRegistration` is `@runtime_checkable`, so `isinstance(obj, SchedulerRegistration)` guards the access safely.
+
+**Why**: Opt-out defaulted every module into a periodic timer and idle pacing, which violates EU LoRa transmitter duty-cycle rules. Opt-in makes timer/idle a per-state decision, so inert transitional states (ResetState, UnknownState, etc.) never receive TIMER/IDLE events.
+
+---
+
 ## Core Components
 
 ### 1. TimerScheduler — Periodic Tasks with Backoff

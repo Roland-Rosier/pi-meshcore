@@ -187,6 +187,35 @@ class TestLoadFromConfig:
         assert len(mm.modules) == 0
 
     @pytest.mark.asyncio
+    async def test_non_integer_gpio_mapping_raises(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """PLAN-26 FIX (Findings 843, 862): a non-integer GPIO pin number raises
+        ValueError at load time instead of silently disabling interrupt handling."""
+        mm = ModuleManager()
+        radio_configs: list[RadioInstanceConfig] = [
+            RadioInstanceConfig(
+                module_name="LoPi4",
+                spi_device_id=0,
+                ce_number=0,
+                device_name="RFM95W",
+                min_radio_freq_hz=800000,
+                max_radio_freq_hz=900000,
+                osc_freq_hz=32_000_000,
+                family_name="RFM9X",
+                test_invalid_frequencies_hz=(999999,),
+                dio_gpio_mappings=("DIO0:WPix",),
+                antenna_type=None,
+                antenna_gain_db=None,
+            ),
+        ]
+        scheduler = Scheduler()
+        with pytest.raises(ValueError, match="pin number must be an integer"):
+            await mm.load_from_config(radio_configs, scheduler)
+        assert len(mm.modules) == 0
+        assert any("rolled back" in msg.lower() for msg in caplog.messages)
+
+    @pytest.mark.asyncio
     async def test_load_failure_rolls_back(
         self, caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -525,7 +554,7 @@ class TestLoadFromConfig:
         assert len(mm.modules) == 0
         assert len(mm.modules_by_id) == 0
         assert module0 in scheduler.timer_scheduler._registered
-        assert module0 in scheduler.idle_pacer._idle_enabled_modules
+        assert module0 not in scheduler.idle_pacer._idle_enabled_modules  # PLAN-5 FIX (Issue 3): idle OFF by default (opt-in); pending module never idle-enabled on load
         assert any(m is module0 for m in scheduler.interrupt_bridge._interrupt_map.values())
         assert not any("rolled back" in msg.lower() for msg in caplog.messages)
 
@@ -568,7 +597,7 @@ class TestLoadFromConfig:
         assert len(mm.modules) == 0
         assert len(mm.modules_by_id) == 0
         assert module0 in scheduler.timer_scheduler._registered
-        assert module0 in scheduler.idle_pacer._idle_enabled_modules
+        assert module0 not in scheduler.idle_pacer._idle_enabled_modules  # PLAN-5 FIX (Issue 3): idle OFF by default (opt-in); pending module never idle-enabled on load
         assert any(m is module0 for m in scheduler.interrupt_bridge._interrupt_map.values())
         assert not any("rolled back" in msg.lower() for msg in caplog.messages)
 

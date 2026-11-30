@@ -187,10 +187,17 @@ class ModuleManager:
 
                 scheduler.register_module(
                     module,
-                    timer_interval=1.0,
-                    idle_enabled=True,
+                    timer_interval=None,     # PLAN-5 FIX (Issue 3): timer opt-in by default (None = no timer tick);
+                    idle_enabled=False,      # PLAN-5 FIX (Issue 3): idle OFF by default (opt-in); only operational states that call sched.set_idle_enabled(module, True) in on_entry receive IDLE events ->
                     interrupt_gpio_pins=gpio_pins,
                 )
+                # PLAN-5 FIX (Issue 3): provide scheduler to module's blackboard for state-level opt-in.
+                # Guarded so test doubles (object()) without the method skip cleanly instead of
+                # raising AttributeError, which would otherwise be caught by the rollback handler
+                # and change the exception semantics the rollback tests assert on. Real
+                # Rfm9xSx127xModule instances set the scheduler reference for opt-in idle.
+                if hasattr(module, "set_scheduler_registration"):
+                    module.set_scheduler_registration(scheduler)
 
                 # Plan-13 registration order + pending list pattern
                 # (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md).

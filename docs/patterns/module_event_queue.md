@@ -146,6 +146,18 @@ Defined in `src/pi_lora/framework/events.py`:
 
 ---
 
+### Plan-5: TIMER/IDLE Are Opt-in Per State
+
+> Plan-5: TIMER and IDLE events are **not** delivered to every module by default. They are emitted only to operational states that opt in via `SchedulerRegistration` inside `on_entry`/`on_exit`.
+
+- `TIMER`/`IDLE` are produced by `TimerScheduler._timer_task()` / `IdlePacer._idle_task()`, but those producers only schedule tasks for modules that registered with `timer_interval`/`idle_enabled=True`.
+- Operational states opt in by reading the scheduler from the Blackboard and calling `set_timer_interval()`/`set_idle_enabled()` in their `on_entry` hook (see `docs/patterns/scheduler_patterns.md`).
+- **Transitional states (ResetState, UnknownState, etc.) stay inert** — they never call `set_timer_interval()`/`set_idle_enabled()`, so they receive no TIMER/IDLE events by default.
+
+**Why**: Delivering TIMER/IDLE to every state (including transient transitions) would violate EU LoRa transmitter duty-cycle rules. Opt-in confines periodic monitoring and idle pacing to active operational states only.
+
+---
+
 ## STATE_CHANGE Interception & State Machine Integration
 
 The event loop **intercepts `STATE_CHANGE` events before delegating to the mode**:

@@ -26,7 +26,7 @@ import logging
 import queue
 import threading
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from ..drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
@@ -34,6 +34,11 @@ if TYPE_CHECKING:
 from .events import EventType, InterruptEvent, ModuleEvent, TimerEvent
 
 
+# PLAN-5 FIX (Issue 1): @runtime_checkable marks SchedulerRegistration so the
+# runtime isinstance() check in set_scheduler_registration() (Fix 2) succeeds.
+# A bare Protocol cannot be matched by isinstance() at runtime; the decorator
+# enables duck-type structural verification against concrete Scheduler objects.
+@runtime_checkable
 class SchedulerRegistration(Protocol):
     """Sync-compatible protocol for state registration in on_entry/on_exit."""
 

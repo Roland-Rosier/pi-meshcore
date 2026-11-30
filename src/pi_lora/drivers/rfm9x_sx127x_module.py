@@ -27,7 +27,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .rfm9x_sx127x_blackboard import Blackboard, VerificationState
 from .rfm9x_sx127x_handler import FrequencyCalculationConfig, Rfm9xSx127xHandler
@@ -50,6 +50,9 @@ from ..framework.events import (
     is_state_change_event,
 )
 from ..types import LoraMode, ModeBits, StateBits
+
+if TYPE_CHECKING:
+    from ..framework.scheduler import SchedulerRegistration
 
 logger = logging.getLogger(__name__)
 
@@ -457,3 +460,34 @@ class Rfm9xSx127xModule:
         """Return the most recent event of the given type, or None if empty."""
         buffer = self._event_buffer.get(event_type)
         return buffer[-1] if buffer else None
+
+    # PLAN-5 FIX (Issue 2): Add set_scheduler_registration()/get_scheduler_registration()
+    # so ModuleManager can register the scheduler with the module's blackboard after
+    # scheduler.register_module(). Root cause: state classes had no access to scheduler
+    # registration before this API. Cross-reference: framework/scheduler.py SchedulerRegistration,
+    # rfm9x_sx127x_blackboard.py Blackboard.get().
+    def set_scheduler_registration(self, scheduler_registration: "SchedulerRegistration") -> None:
+        """Store scheduler registration in blackboard for state access.
+
+        Called by ModuleManager after scheduler.register_module().
+        States access via blackboard.get('_scheduler_registration').
+
+        Args:
+            scheduler_registration: Object implementing SchedulerRegistration protocol
+                (TimerScheduler/IdlePacer/InterruptBridge composition via Scheduler class).
+        """
+        from ..framework.scheduler import SchedulerRegistration
+
+        # PLAN-5 FIX (Issue 2): isinstance check requires SchedulerRegistration to be
+        # @runtime_checkable (Fix 1); a bare Protocol cannot be matched by isinstance().
+        # SchedulerRegistration is imported under TYPE_CHECKING only, so it is not
+        # bound at runtime; the lazy local import resolves the NameError on the
+        # runtime isinstance() path while keeping mypy happy via the quoted annotation.
+        if not isinstance(scheduler_registration, SchedulerRegistration):
+            raise TypeError("scheduler_registration must implement SchedulerRegistration protocol")
+        self._blackboard.set("_scheduler_registration", scheduler_registration)
+
+    def get_scheduler_registration(self) -> "SchedulerRegistration | None":
+        """Retrieve scheduler registration from blackboard (for testing/debugging)."""
+        reg = self._blackboard.get("_scheduler_registration")
+        return reg if isinstance(reg, SchedulerRegistration) else None
