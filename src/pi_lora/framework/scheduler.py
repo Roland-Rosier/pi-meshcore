@@ -56,29 +56,47 @@ class TimerScheduler:
 
     def __init__(self, default_interval: float = 1.0) -> None:
         self._validate_interval(default_interval)
-        self._default_interval = default_interval
+        # default_interval retained for API compatibility but no longer used.
+        # Opt-in semantics: modules must explicitly set an interval to receive TIMER events.
         self._intervals: dict[Rfm9xSx127xModule, float] = {}
         self._failure_counts: dict[Rfm9xSx127xModule, int] = {}
         self._last_failure_log: dict[Rfm9xSx127xModule, float] = {}
         self._tasks: dict[Rfm9xSx127xModule, asyncio.Task[None]] = {}
         self._registered: set[Rfm9xSx127xModule] = set()
         self._running = False
+        self._generation: int = 0  # For race-free opt-out/opt-in (Issue 12)
 
     @staticmethod
     def _validate_interval(interval: float | None) -> None:
         if interval is not None and interval <= 0:
             raise ValueError(f"Timer interval must be positive, got {interval}")
 
+    # PLAN-6 FIX: TimerScheduler opt-in task management. Only create/cancel tasks when
+    # interval is explicitly set (not None). Prevents _default_interval fallback bug where
+    # modules registered with interval=None still received TIMER events at 1.0s.
+    # PLAN-7 FIX (Issue 12): Generation counter prevents race on rapid opt-out/opt-in.
+    # When interval becomes None, generation increments; running task checks generation
+    # at loop top and exits if stale. Keeps method sync for on_entry/on_exit callers.
+    # Cross-reference: rfm9x_sx127x_module.py drain_event_queue, Scheduler.set_timer_interval.
+    # PLAN-7 FIX (Issue 14): Validates module is registered before allowing interval changes.
     def set_interval(self, module: Rfm9xSx127xModule, interval: float | None) -> None:
         self._validate_interval(interval)
-        # PLAN-6 FIX: TimerScheduler opt-in task management. When interval becomes None,
-        # remove from _intervals FIRST (prevents new loop iterations), then cancel the task.
-        # The caller drains the queue synchronously after.
+        # Issue 14: Verify module is registered before allowing interval changes.
+        if module not in self._registered:
+            raise ValueError(f"Module {module} not registered with TimerScheduler")
         if interval is None:
+            # 1. Increment generation to invalidate any running task for this module
+            self._generation += 1
+            # 2. Remove from _intervals FIRST — prevents new loop iterations
             self._intervals.pop(module, None)
+            # 3. Cancel task if exists
             task = self._tasks.pop(module, None)
             if task is not None and not task.done():
                 task.cancel()
+                # Issue 12: We do NOT await the cancelled task here (sync method).
+                # The task checks its generation at loop top and exits if stale.
+                # This prevents concurrent tasks on rapid opt-out/opt-in without
+                # making the method async (which would break sync callers).
         else:
             self._intervals[module] = interval
             # PLAN-6 FIX: Create task only when running and interval is set (opt-in).
@@ -86,7 +104,8 @@ class TimerScheduler:
             # and prevents the TimerScheduler-opt-in semgrep rule from flagging this
             # correct branch as the buggy unguarded pattern.
             if self._running and interval is not None and module not in self._tasks:
-                self._tasks[module] = asyncio.create_task(self._timer_task(module))
+                gen = self._generation
+                self._tasks[module] = asyncio.create_task(self._timer_task(module, gen))
 
     def get_interval(self, module: Rfm9xSx127xModule) -> float | None:
         return self._intervals.get(module, None)
@@ -100,7 +119,8 @@ class TimerScheduler:
         # TimerScheduler.register_module gating on interval is not None.
         for module in list(self._registered):
             if self._intervals.get(module) is not None and module not in self._tasks:
-                self._tasks[module] = asyncio.create_task(self._timer_task(module))
+                gen = self._generation
+                self._tasks[module] = asyncio.create_task(self._timer_task(module, gen))
 
     async def stop(self) -> None:
         self._running = False
@@ -132,9 +152,10 @@ class TimerScheduler:
         # modules registered with interval=None still received TIMER events at 1.0s.
         # Cross-reference: rfm9x_sx127x_module.py drain_event_queue, Scheduler.set_timer_interval.
         if self._running and interval is not None and module not in self._tasks:
-            self._tasks[module] = asyncio.create_task(self._timer_task(module))
+            gen = self._generation
+            self._tasks[module] = asyncio.create_task(self._timer_task(module, gen))
 
-    async def _timer_task(self, module: Rfm9xSx127xModule) -> None:
+    async def _timer_task(self, module: Rfm9xSx127xModule, generation: int) -> None:
         # BUG-7 (TimerScheduler error spam loop) fixed with Option A: exponential
         # backoff. The rationale below is written inline on purpose so that any
         # future change to this loop has to re-derive the trade-off instead of
@@ -168,11 +189,18 @@ class TimerScheduler:
         #   transient QueueFull by pausing, not by dropping the module.
         # PLAN-6 FIX: Loop only while module has an interval set. An opted-out module
         # (interval removed) stops posting TIMER events instead of falling back to
-        # _default_interval. This is the race-free guard: after set_interval(None) pops
+        # _default_interval. The loop re-reads the interval each iteration, so changes
+        # via set_interval() take effect on the next tick. After set_interval(None) pops
         # the module from _intervals, the loop condition fails before the next tick, so
         # no stray TIMER event is posted at _default_interval between the pop and the
-        # task cancellation. CancelledError exits cleanly.
+        # task cancellation. PLAN-7 FIX (Issue 12): the generation check at loop top
+        # invalidates stale tasks on rapid opt-out/opt-in. Not "race-free" in the strict
+        # sense: a concurrent set_interval() can change the interval between iterations,
+        # but the re-read + generation guard keeps opt-in semantics and cancels cleanly.
+        # CancelledError exits cleanly.
         while self._running and module in self._intervals:
+            if self._generation != generation:
+                break  # Stale generation — new interval set, task invalidated
             interval = self._intervals[module]
             await self._do_tick(module, interval)
 

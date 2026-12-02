@@ -43,16 +43,24 @@ class TestTimerScheduler:
     """Verify TimerScheduler interval management and task creation."""
 
     def test_default_interval(self) -> None:
+        # Issue 15 regression: Plan-7 removed the _default_interval field. The
+        # TimerScheduler now uses opt-in semantics — modules must explicitly set
+        # an interval; there is no stored default used as a fallback.
         ts = TimerScheduler(default_interval=2.0)
-        assert ts._default_interval == 2.0
+        assert not hasattr(ts, "_default_interval")
 
     def test_set_interval(self, mock_module: MagicMock) -> None:
+        # Issue 14: set_interval requires the module to be registered first
+        # (ValueError guard). Register before changing the interval.
         ts = TimerScheduler()
+        ts.register_module(mock_module, 3.5)
         ts.set_interval(mock_module, 3.5)
         assert ts.get_interval(mock_module) == 3.5
 
     def test_remove_interval(self, mock_module: MagicMock) -> None:
+        # Issue 14: set_interval requires the module to be registered first.
         ts = TimerScheduler()
+        ts.register_module(mock_module, 1.0)
         ts.set_interval(mock_module, 1.0)
         ts.set_interval(mock_module, None)
         assert ts.get_interval(mock_module) is None
@@ -198,7 +206,7 @@ class TestTimerScheduler:
         with patch("logging.getLogger") as mock_get_logger, patch(
             "asyncio.sleep", side_effect=fake_sleep
         ):
-            await ts._timer_task(module)
+            await ts._timer_task(module, 0)
 
         mock_logger = mock_get_logger.return_value
         assert mock_logger.error.called
@@ -236,7 +244,7 @@ class TestTimerScheduler:
                 ts._running = False
 
         with patch("asyncio.sleep", side_effect=fake_sleep):
-            await ts._timer_task(module)
+            await ts._timer_task(module, 0)
 
         # BUG-7 (Option A): backoff is min(2 ** failure_count, 60), capped at 60.
         expected = [min(2 ** i, 60) for i in range(1, 7)]
@@ -265,7 +273,7 @@ class TestTimerScheduler:
             recorded.append(seconds)
 
         with patch("asyncio.sleep", side_effect=fake_sleep):
-            await ts._timer_task(module)
+            await ts._timer_task(module, 0)
 
         # Opt-in: no interval set means no loop iterations, no backoff, no events.
         assert recorded == []
@@ -299,7 +307,7 @@ class TestTimerScheduler:
                 ts._running = False
 
         with patch("asyncio.sleep", side_effect=fake_sleep):
-            await ts._timer_task(module)
+            await ts._timer_task(module, 0)
 
         expected = [min(2 ** i, 60) for i in range(1, 6)]
         assert recorded == expected
@@ -954,7 +962,8 @@ class TestScheduler:
 
     def test_init_components(self) -> None:
         sched = Scheduler(default_timer_interval=0.5)
-        assert sched.timer_scheduler._default_interval == 0.5
+        # Issue 15 regression: _default_interval was removed (opt-in semantics).
+        assert not hasattr(sched.timer_scheduler, "_default_interval")
         assert isinstance(sched.idle_pacer, IdlePacer)
         assert isinstance(sched.interrupt_bridge, InterruptBridge)
 
@@ -998,7 +1007,10 @@ class TestScheduler:
         await sched.stop()
 
     def test_set_timer_interval(self, mock_module: MagicMock) -> None:
+        # Issue 14: TimerScheduler.set_interval requires the module registered
+        # first. Register before changing the interval.
         sched = Scheduler()
+        sched.register_module(mock_module, timer_interval=3.0)
         sched.set_timer_interval(mock_module, 3.0)
         assert sched.get_timer_interval(mock_module) == 3.0
 

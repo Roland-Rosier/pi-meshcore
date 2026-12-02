@@ -465,7 +465,9 @@ class Rfm9xSx127xModule:
         """Drain all events of the given type from the event queue.
 
         Returns the drained events. Remaining events are re-queued in order.
-        Safe to call from the event loop thread (uses get_nowait/put_nowait).
+        Must be called from the event loop thread. Assumes single-threaded event
+        loop execution — safe because called from state on_exit during event loop
+        processing of STATE_CHANGE events.
 
         Args:
             event_type: The EventType to drain (TIMER, IDLE, etc.)

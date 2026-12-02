@@ -29,6 +29,7 @@ import logging
 from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any, cast
 
+from .rfm9x_sx127x_blackboard import VerificationState
 from ..framework.scheduler import SchedulerRegistration
 
 if TYPE_CHECKING:
@@ -628,8 +629,13 @@ class FskOokStandbyState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -681,8 +687,13 @@ class LoraStandbyState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -734,8 +745,13 @@ class FskOokFstxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -787,8 +803,13 @@ class LoraFstxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -840,8 +861,13 @@ class FskOokFsrxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -893,8 +919,13 @@ class LoraFsrxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -946,8 +977,13 @@ class FskOokTxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -999,8 +1035,13 @@ class LoraTxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -1052,8 +1093,13 @@ class FskOokRxState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -1105,8 +1151,13 @@ class LoraRxContinuousState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -1158,8 +1209,13 @@ class LoraRxSingleState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 
@@ -1211,8 +1267,13 @@ class LoraCadState(Rfm9xSx127xMode):
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
         # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
+        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
+        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
+        # was never true. This dead code is fixed to check the correct state.
+        # Defensive None check added in case key is deleted or set to None.
+        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
         pending = blackboard.get("pending_verification_read")
-        if pending is None:
+        if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
 

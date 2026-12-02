@@ -11,7 +11,7 @@ The `Scheduler` (`src/pi_lora/framework/scheduler.py`) coordinates timer tasks, 
 > Plan-5: scheduler registration flipped from opt-out (timer/idle ON by default) to opt-in (OFF by default). Timer/IDLE events are only emitted to modules that explicitly opt in via `SchedulerRegistration`.
 
 - `module_manager.load_from_config()` now calls `scheduler.register_module(module, timer_interval=None, idle_enabled=False, ...)`.
-- `TimerScheduler.register_module()` treats `interval=None` as "no timer task" — it does **NOT** fall back to `self._default_interval` for an unregistered module.
+- `TimerScheduler.register_module()` treats `interval=None` as "no timer task" (opt-in); `default_interval` is retained as a parameter for API compatibility but is unused — there is **no** fallback to `self._default_interval`.
 - `IdlePacer.enable_idle()` is only invoked for modules that set `idle_enabled=True`.
 - Operational states opt in by reading the scheduler from the Blackboard and calling `set_timer_interval()`/`set_idle_enabled()`.
 
@@ -44,95 +44,63 @@ if sched is not None:
 ```python
 class TimerScheduler:
     """Manages periodic timer tasks for registered modules."""
-    
+
     def __init__(self, default_interval: float = 1.0) -> None:
-        self._default_interval = default_interval
-        self._modules: dict[Rfm9xSx127xModule, float | None] = {}
-        self._tasks: dict[Rfm9xSx127xModule, asyncio.Task[None]] = {}
+        # default_interval retained for API compatibility but no longer used.
+        # Opt-in semantics: modules must explicitly set an interval to receive TIMER events.
+        self._intervals: dict[Rfm9xSx127xModule, float] = {}
         self._failure_counts: dict[Rfm9xSx127xModule, int] = {}
+        self._last_failure_log: dict[Rfm9xSx127xModule, float] = {}
+        self._tasks: dict[Rfm9xSx127xModule, asyncio.Task[None]] = {}
+        self._registered: set[Rfm9xSx127xModule] = set()
         self._running = False
-        self._lock = asyncio.Lock()
-    
+        self._generation: int = 0  # For race-free opt-out/opt-in (Plan-7 Issue 12)
+
     def register_module(self, module: Rfm9xSx127xModule, interval: float | None = None) -> None:
-        """Register module with optional custom interval."""
-        self._modules[module] = interval
-        if self._running:
-            self._create_task(module)
-    
-    def unregister_module(self, module: Rfm9xSx127xModule) -> None:
-        """Unregister module and cancel its task."""
-        task = self._tasks.pop(module, None)
-        if task and not task.done():
-            task.cancel()
-        self._modules.pop(module, None)
-        # CLEANUP FAILURE TRACKING (Plan-14 finding 8.15)
-        self._failure_counts.pop(module, None)
-    
-    async def start(self) -> None:
-        """Start all registered module tasks."""
-        async with self._lock:
-            self._running = True
-            for module in self._modules:
-                self._create_task(module)
-    
-    async def stop(self) -> None:
-        """Stop all tasks."""
-        async with self._lock:
-            self._running = False
-            for task in self._tasks.values():
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*self._tasks.values(), return_exceptions=True)
-            self._tasks.clear()
-    
-    def _create_task(self, module: Rfm9xSx127xModule) -> None:
-        """Create timer task for module."""
-        interval = self._modules[module] or self._default_interval
-        self._tasks[module] = asyncio.create_task(self._timer_task(module, interval))
-    
-    async def _timer_task(self, module: Rfm9xSx127xModule, interval: float) -> None:
-        """Timer task with exponential backoff on failure."""
-        while self._running:
-            try:
-                await asyncio.sleep(interval)
-                if not self._running:
-                    break
-                await module.event_queue.put(ModuleEvent(EventType.TIMER))
-                # RESET FAILURE COUNT ON SUCCESS (Plan-11 Phase 7)
-                self._failure_counts[module] = 0
-            except ExceptionGroup as eg:
-                self._handle_failure(module, eg.exceptions)
-            except Exception as exc:
-                self._handle_failure(module, [exc])
-    
-    def _handle_failure(self, module: Rfm9xSx127xModule, errors: list[BaseException]) -> None:
-        """Handle task failure with exponential backoff."""
-        count = self._failure_counts.get(module, 0) + 1
-        self._failure_counts[module] = count
-        
-        # BACKOFF ALWAYS APPLIED (Plan-11 fix 1.5 — not conditional on custom interval)
-        backoff_interval = min(2 ** count, 60.0)
-        logger.warning(
-            "Timer task for module %s failed (count=%d), backing off to %.1fs: %s",
-            module, count, backoff_interval, errors
-        )
-        
-        # Reschedule with backoff
-        self._tasks[module] = asyncio.create_task(
-            self._timer_task(module, backoff_interval)
-        )
+        """Register module with optional custom interval (opt-in; None = no timer)."""
+        if interval is not None:
+            self._intervals[module] = interval
+        self._registered.add(module)
+        if self._running and interval is not None and module not in self._tasks:
+            gen = self._generation
+            self._tasks[module] = asyncio.create_task(self._timer_task(module, gen))
+
+    def set_interval(self, module: Rfm9xSx127xModule, interval: float | None) -> None:
+        """Set/opt-in/opt-out an interval. Sync. Raises if module not registered (Issue 14)."""
+        if module not in self._registered:
+            raise ValueError(f"Module {module} not registered with TimerScheduler")
+        if interval is None:
+            # Opt-out: bump generation to invalidate any running task, then cancel it.
+            self._generation += 1
+            self._intervals.pop(module, None)
+            task = self._tasks.pop(module, None)
+            if task is not None and not task.done():
+                task.cancel()  # sync: the task checks generation at its loop top
+        else:
+            self._intervals[module] = interval
+            if self._running and module not in self._tasks:
+                gen = self._generation
+                self._tasks[module] = asyncio.create_task(self._timer_task(module, gen))
+
+    async def _timer_task(self, module: Rfm9xSx127xModule, generation: int) -> None:
+        """Timer task with exponential backoff; exits if generation is stale (Issue 12)."""
+        while self._running and module in self._intervals:
+            if self._generation != generation:
+                break  # stale generation — a new interval was set, this task is invalidated
+            interval = self._intervals[module]
+            await self._do_tick(module, interval)
 ```
 
-**Note:** The code block above is a stale illustration of the pre-Plan-5 design. The current implementation uses `self._intervals: dict[Rfm9xSx127xModule, float]` (not `_modules`) and `self._registered: set[Rfm9xSx127xModule]`. `register_module(module, interval)` stores the interval only when `interval is not None` and creates a task only when `interval is not None` and the scheduler is running. `set_interval(module, None)` removes the module from `_intervals` and cancels its task. `_timer_task` loops only while `module in self._intervals`.
+**Note:** The code block above now reflects the live implementation. The current implementation uses `self._intervals: dict[Rfm9xSx127xModule, float]` (not `_modules`) and `self._registered: set[Rfm9xSx127xModule]`, plus a `_generation: int` counter for race-free opt-out/opt-in (Plan-7 Issue 12). `register_module(module, interval)` stores the interval only when `interval is not None` and creates a task only when `interval is not None` and the scheduler is running. `set_interval(module, None)` opt-outs by bumping `_generation`, popping the module from `_intervals`, and cancelling its task. `set_interval(module, interval)` opt-ins and stores the interval under the current generation. `set_interval` raises `ValueError(f"Module {module} not registered with TimerScheduler")` for an unregistered module (Issue 14). `_timer_task(module, generation)` loops only while `module in self._intervals` and breaks at its loop top when `self._generation != generation` (stale generation → task invalidated).
 
 ### 1b. TimerScheduler Opt-In Task Management (Plan-6)
 
-**Root cause bug:** In the pre-Plan-6 design, `register_module(module, interval=None)` added the module to `_registered` but not `_intervals`, and the timer task looped on `self._running` while computing the interval via `_intervals.get(module) or _default_interval`. An unregistered/`None` interval therefore fell back to `_default_interval` (1.0s), so opted-out modules kept posting TIMER events — reintroducing unbounded error spam and delivering TIMER events to transitional states (e.g. `ResetState`) that don't handle them, raising `NotImplementedError`.
+**Root cause bug:** In the pre-Plan-6 design, `register_module(module, interval=None)` added the module to `_registered` but not `_intervals`, and the timer task looped on `self._running` while computing the interval via `_intervals.get(module) or _default_interval`. An unregistered/`None` interval therefore fell back to `_default_interval` (1.0s), so opted-out modules kept posting TIMER events — reintroducing unbounded error spam and delivering TIMER events to transitional states (e.g. `ResetState`) that don't handle them, raising `NotImplementedError`. Plan-7 reworks this with opt-in semantics: no `_default_interval` fallback (the parameter is retained for API compatibility but unused), and a `_generation` counter provides race-free opt-out/opt-in (Issue 12).
 
 **Fix (opt-in semantics):**
 1. `register_module` gates task creation on `interval is not None` — no task is created for `None` intervals.
 2. `set_interval(module, None)` removes the module from `_intervals` first, then cancels the task.
-3. `_timer_task` loops only while `module in self._intervals` — an opted-out module stops posting TIMER events instead of falling back to `_default_interval`.
+3. `_timer_task(module, generation)` loops only while `module in self._intervals` and breaks at its loop top when `self._generation != generation` — an opted-out module stops posting TIMER events (opt-in semantics: no `_default_interval` fallback; the parameter is retained but unused).
 4. `Scheduler.set_timer_interval(module, None)` / `set_idle_enabled(module, False)` call `module.drain_event_queue(EventType.TIMER / EventType.IDLE)` after the scheduler component updates, draining any events already queued so they are not delivered to the new state.
 
 **Ordering (race-free):** remove from `_intervals` → cancel task → sync drain. The task's loop condition fails at its next await point before the next tick, so no stray TIMER event is posted between the `_intervals` pop and the task cancellation.

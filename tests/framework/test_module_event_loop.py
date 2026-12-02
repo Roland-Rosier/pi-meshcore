@@ -588,3 +588,69 @@ class TestSchedulerOptInDrain:
         assert self._count_in_queue(module, EventType.IDLE) == 0
 
         await sched.stop()
+
+
+class TestTimerSchedulerRegistrationValidation:
+    """Verify set_interval validates module registration (Issue 14)."""
+
+    def test_set_interval_unregistered_raises(self, module: Any) -> None:
+        from pi_lora.framework.scheduler import TimerScheduler
+
+        sched = TimerScheduler()
+        # Module not registered -> ValueError (fires before the None branch).
+        with pytest.raises(ValueError, match="not registered with TimerScheduler"):
+            sched.set_interval(module, 1.0)
+        # A None interval also raises when the module is unregistered; None passes
+        # _validate_interval (only <= 0 raises there), so the not-registered branch
+        # is what raises.
+        with pytest.raises(ValueError, match="not registered with TimerScheduler"):
+            sched.set_interval(module, None)
+
+
+class TestRapidOptOutOptIn:
+    """Verify generation tracking prevents concurrent tasks on rapid opt-out/opt-in (Issue 12)."""
+
+    @pytest.mark.asyncio
+    async def test_rapid_opt_out_opt_in_no_concurrent_tasks(self, module: Any) -> None:
+        from pi_lora.framework.scheduler import TimerScheduler
+
+        sched = TimerScheduler()
+        await sched.start()
+        sched.register_module(module, interval=1.0)
+        await asyncio.sleep(0.05)  # Let the task start
+        assert len(sched._tasks) == 1
+
+        # Rapid opt-out: cancel and pop the running task, awaiting cancellation cleanly.
+        old_task = sched._tasks[module]
+        sched.set_interval(module, None)
+        await asyncio.gather(old_task, return_exceptions=True)
+        assert len(sched._tasks) == 0
+
+        # Opt back in: a fresh task is created with the current generation.
+        sched.set_interval(module, 2.0)
+        assert len(sched._tasks) == 1
+        task = sched._tasks[module]
+        assert not task.done()
+
+        await sched.stop()
+
+    @pytest.mark.asyncio
+    async def test_generation_increment_on_opt_out(self, module: Any) -> None:
+        from pi_lora.framework.scheduler import TimerScheduler
+
+        sched = TimerScheduler()
+        await sched.start()
+        sched.register_module(module, interval=1.0)
+        await asyncio.sleep(0.05)
+
+        gen_before = sched._generation
+        old_task = sched._tasks[module]
+        sched.set_interval(module, None)
+        await asyncio.gather(old_task, return_exceptions=True)
+        assert sched._generation == gen_before + 1
+
+        # Opt-in does NOT increment generation (only opt-out does).
+        sched.set_interval(module, 2.0)
+        assert sched._generation == gen_before + 1
+
+        await sched.stop()
