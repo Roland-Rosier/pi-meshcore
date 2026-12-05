@@ -1202,3 +1202,211 @@ class TestScheduler:
         # Backoff engages after 5 failures; subsequent attempts are gated by sleep,
         # so total put attempts stay well below the trigger count.
         assert module.event_queue.put_count < 10
+
+
+def test_validate_interval_zero_raises() -> None:
+    # _validate_interval rejects zero and negative intervals with ValueError.
+    # None is a valid interval (opt-in semantics), so it must not raise.
+    with pytest.raises(ValueError):
+        TimerScheduler._validate_interval(0)
+    with pytest.raises(ValueError):
+        TimerScheduler._validate_interval(-1.0)
+    TimerScheduler._validate_interval(None)
+
+
+@pytest.mark.asyncio
+async def test_timer_task_stale_generation_exits() -> None:
+    # PLAN-7 FIX (Issue 12): _timer_task checks its generation at the loop top
+    # and breaks immediately if stale (self._generation != passed generation),
+    # before any tick executes. Pass a stale generation to exercise the break.
+    module = MagicMock()
+    module.event_queue = MagicMock()
+    ts = TimerScheduler()
+    ts._intervals[module] = 1.0
+    ts._running = True
+    stale_generation = ts._generation + 1
+    ticks: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        ticks.append(seconds)
+
+    with patch("asyncio.sleep", side_effect=fake_sleep):
+        await ts._timer_task(module, stale_generation)
+    # Stale generation -> immediate break; no tick, no event put.
+    assert ticks == []
+    assert not module.event_queue.put.called
+
+
+@pytest.mark.asyncio
+async def test_drain_sync_queue_empty_producer() -> None:
+    # _drain_sync_queue with an empty producer awaits the drain event (no sleep).
+    # With sleep patched to raise, the first pass must proceed by awaiting the
+    # pre-set event rather than polling with asyncio.sleep.
+    bridge = InterruptBridge()
+    bridge._drain_event.set()
+    bridge._running = True
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        raise RuntimeError("polling detected")
+
+    with patch("asyncio.sleep", side_effect=fake_sleep):
+        task = asyncio.create_task(bridge._drain_sync_queue())
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(task, timeout=0.05)
+        if not task.done():
+            task.cancel()
+    # Empty producer -> awaited the pre-set event, drained nothing, no sleep.
+    assert sleep_calls == []
+    assert not bridge._drain_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_unregister_cleans_failure_tracking(mock_module: MagicMock) -> None:
+    # TimerScheduler.unregister_module() pops the module from _failure_counts and
+    # _last_failure_log (not just _registered/_intervals/_tasks), releasing the
+    # dangling failure record so the module object can be garbage-collected.
+    ts = TimerScheduler()
+    ts.register_module(mock_module, 1.0)
+    ts._failure_counts[mock_module] = 4
+    ts._last_failure_log[mock_module] = 999.0
+    assert ts._failure_counts.get(mock_module) == 4
+    assert ts._last_failure_log.get(mock_module) == 999.0
+    await ts.unregister_module(mock_module)
+    assert mock_module not in ts._failure_counts
+    assert mock_module not in ts._last_failure_log
+    assert ts._failure_counts.get(mock_module) is None
+    assert ts._last_failure_log.get(mock_module) is None
+    assert ts.get_interval(mock_module) is None
+    assert mock_module not in ts._registered
+    assert mock_module not in ts._tasks
+
+
+def test_idle_pacer_disable_cleans_backoff(mock_module: MagicMock) -> None:
+    # IdlePacer.set_idle_enabled(module, False) releases the module from
+    # _failure_count and _backoff_until (not just _idle_enabled_modules), so a
+    # module that drops out of idle spam no longer holds backoff state.
+    pacer = IdlePacer(min_interval=0.01)
+    pacer.set_idle_enabled(mock_module, True)
+    pacer._failure_count[id(mock_module)] = 7
+    pacer._backoff_until[id(mock_module)] = time.monotonic() + 5.0
+    assert pacer._failure_count.get(id(mock_module)) == 7
+    assert pacer._backoff_until.get(id(mock_module)) is not None
+    pacer.set_idle_enabled(mock_module, False)
+    assert mock_module not in pacer._idle_enabled_modules
+    assert pacer._failure_count.get(id(mock_module)) is None
+    assert pacer._backoff_until.get(id(mock_module)) is None
+    assert id(mock_module) not in pacer._failure_count
+    assert id(mock_module) not in pacer._backoff_until
+
+
+def test_interrupt_bridge_unregister_cleans_failure_tracking() -> None:
+    # InterruptBridge.unregister_module() releases _failure_counts and
+    # _backoff_until for every GPIO pin referencing the module, leaving pins of
+    # other modules untouched.
+    bridge = InterruptBridge()
+    mod = MagicMock()
+    mod.event_queue = asyncio.Queue()
+    other = MagicMock()
+    other.event_queue = asyncio.Queue()
+    bridge.register_interrupt(25, mod)
+    bridge.register_interrupt(26, mod)
+    bridge.register_interrupt(27, other)
+    bridge._failure_counts[25] = 3
+    bridge._backoff_until[25] = time.monotonic() + 1.0
+    bridge._failure_counts[26] = 2
+    bridge._backoff_until[27] = time.monotonic() + 1.0
+    bridge.unregister_module(mod)
+    assert 25 not in bridge._interrupt_map
+    assert 26 not in bridge._interrupt_map
+    assert 27 in bridge._interrupt_map
+    assert 25 not in bridge._failure_counts
+    assert 26 not in bridge._failure_counts
+    assert 25 not in bridge._backoff_until
+    assert 26 not in bridge._backoff_until
+    # Other module's pin tracking is untouched.
+    assert 27 in bridge._backoff_until
+    assert 27 not in bridge._failure_counts
+
+
+@pytest.mark.asyncio
+async def test_interrupt_bridge_backoff_requeues() -> None:
+    # P31-3 FIX: during a backoff window, a failing put RE-queues the interrupt
+    # and sleeps the remaining backoff — the interrupt is dropped, not silently.
+    class _FailingQueue:
+        async def put(self, item: object) -> None:
+            raise RuntimeError("queue full")
+
+        async def get(self) -> object:
+            return None
+
+    module = MagicMock()
+    module.event_queue = _FailingQueue()
+    bridge = InterruptBridge()
+    bridge.register_interrupt(25, module)
+    bridge._running = True
+    bridge._backoff_until[25] = time.monotonic() + 100.0  # inside backoff window
+    bridge._failure_counts[25] = 6  # fc > 5 -> backoff engaged
+    bridge._async_trigger_queue.put_nowait(25)
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 3:
+            bridge._running = False
+
+    with patch("asyncio.sleep", side_effect=fake_sleep):
+        await bridge._interrupt_task()
+
+    # Backoff slept at least once, and the interrupt was re-queued (not dropped).
+    assert len(sleep_calls) >= 1
+    assert bridge._async_trigger_queue.get_nowait() == 25
+
+
+@pytest.mark.asyncio
+async def test_scheduler_unregister_aggregates_component_errors() -> None:
+    # Scheduler.unregister_module() collects errors from all three components and
+    # raises a single ExceptionGroup whose flattened contents include every
+    # sub-exception from the timer, idle, and interrupt components.
+    timer_exc = ExceptionGroup("timer error", [ValueError("timer-1")])
+    idle_exc = ExceptionGroup("idle error", [KeyError("idle-1"), KeyError("idle-2")])
+    interrupt_exc = ExceptionGroup("interrupt error", [RuntimeError("interrupt-1")])
+
+    async def _timer_raise(module: MagicMock) -> None:
+        raise timer_exc
+
+    def _idle_raise(module: MagicMock, enabled: bool) -> None:
+        raise idle_exc
+
+    def _interrupt_raise(module: MagicMock) -> None:
+        raise interrupt_exc
+
+    sched = Scheduler()
+    sched.timer_scheduler.unregister_module = _timer_raise  # type: ignore[assignment]
+    sched.idle_pacer.set_idle_enabled = _idle_raise  # type: ignore[assignment]
+    sched.interrupt_bridge.unregister_module = _interrupt_raise  # type: ignore[assignment]
+
+    def _flatten(exc: BaseException) -> list[BaseException]:
+        if isinstance(exc, ExceptionGroup):
+            flattened: list[BaseException] = []
+            for sub in exc.exceptions:
+                flattened.extend(_flatten(sub))
+            return flattened
+        return [exc]
+
+    with pytest.raises(ExceptionGroup) as exc_info:
+        await sched.unregister_module(MagicMock())
+
+    contained = _flatten(exc_info.value)
+    expected = [
+        ValueError("timer-1"),
+        KeyError("idle-1"),
+        KeyError("idle-2"),
+        RuntimeError("interrupt-1"),
+    ]
+    assert len(contained) == len(expected)
+    for got, want in zip(contained, expected, strict=True):
+        assert type(got) is type(want)
+        assert got.args == want.args

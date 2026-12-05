@@ -142,9 +142,14 @@ class LoRaModuleDetector:
         # (see docs/plan_summaries/2026_10_08_hardening_spike.md)
         for module in self.modules:
             spi_dev = module.spi_device
-            if spi_dev is not None and hasattr(spi_dev, 'close'):
+            if spi_dev is not None:
+                # PLAN-8 FIX (§14.10): Replace hasattr with try/except (EAFP).
+                # The hasattr check was a duck-typing guard for test doubles.
                 try:
                     spi_dev.close()
+                except AttributeError:
+                    # Test double without close method — ignore
+                    pass
                 except Exception as e:
                     logger.warning(
                         "Failed to close SPI device for CE %s: %s", module.ce_pin, e

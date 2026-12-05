@@ -134,6 +134,9 @@ class Rfm9xSx127xModule:
         # Order: state_instances -> _blackboard -> event_queue ->
         # current_state_instance = None -> set_current_state().
         # Cross-reference: KNOWN_DEFECTS.md §13.3, code_review-3.1.json finding 6.
+        # PLAN-8 FIX (§14.8): These assertions guard the load-bearing initialization
+        # order documented above. They are NOT redundant — they catch reordering
+        # errors that would otherwise manifest as obscure AttributeErrors later.
         assert self._blackboard is not None
         assert self.event_queue is not None
         self.set_current_state(state)
@@ -316,6 +319,15 @@ class Rfm9xSx127xModule:
         if mode == StopMode.PAUSE:
             self._paused = True
             return  # Keep task running but stop dispatching
+
+        # PLAN-8 FIX (§14.9): Clean up all pending event waiters to prevent
+        # memory leak when module stops while waiters pending.
+        # Signal all waiters so they don't hang indefinitely.
+        for waiter_list in self._event_waiters.values():
+            for waiter in waiter_list:
+                if waiter.result is None:
+                    waiter.event.set()
+        self._event_waiters.clear()
 
         if self.event_loop_task and not self.event_loop_task.done():
             self.event_loop_task.cancel()

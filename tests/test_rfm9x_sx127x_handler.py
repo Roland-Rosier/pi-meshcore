@@ -22,7 +22,7 @@ from pi_lora.drivers.rfm9x_sx127x_handler import (
     FrequencyCalculationConfig,
     Rfm9xSx127xHandler,
 )
-from pi_lora.drivers.rfm9x_sx127x_modes import ModeBits
+from pi_lora.drivers.rfm9x_sx127x_modes import ModeBits, RegisterLayout
 from tests.spi.mock import MockSpiBusFactory
 
 
@@ -229,3 +229,60 @@ class TestFrequencyCalculationConfig:
     def test_config_default_none(self) -> None:
         config = FrequencyCalculationConfig()
         assert config.osc_freq_hz is None
+
+
+class TestRfm9xSx127xHandlerSpiErrorHandling:
+    """Tests for SPI error propagation and verification failure in the handler."""
+
+    @pytest.mark.asyncio
+    async def test_write_frequency_spi_error_handling(self) -> None:
+        class BrokenSpiBus:
+            async def xfer2(self, data: list[int]) -> list[int]:
+                raise ValueError("SPI bus xfer2 raised during frequency write")
+
+        module = MockModule(BrokenSpiBus())
+        config = FrequencyCalculationConfig(osc_freq_hz=32_000_000)
+        with pytest.raises(ValueError, match="SPI bus xfer2 raised during frequency write"):
+            await Rfm9xSx127xHandler.write_and_verify_frequency_for_khz(module, config, 415000)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_read_register_spi_error(self) -> None:
+        class BrokenSpiBus:
+            async def xfer2(self, data: list[int]) -> list[int]:
+                raise ValueError("SPI bus xfer2 raised during read")
+
+        module = MockModule(BrokenSpiBus())
+        with pytest.raises(ValueError, match="SPI bus xfer2 raised during read"):
+            await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MSB)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_write_register_spi_error(self) -> None:
+        class BrokenSpiBus:
+            async def xfer2(self, data: list[int]) -> list[int]:
+                raise ValueError("SPI bus xfer2 raised during write")
+
+        module = MockModule(BrokenSpiBus())
+        with pytest.raises(ValueError, match="SPI bus xfer2 raised during write"):
+            await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MSB, 42)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_write_register_verification_failure(self) -> None:
+        class VerificationMismatchSpiBus:
+            async def xfer2(self, data: list[int]) -> list[int]:
+                result: list[int] = []
+                i: int = 0
+                while i < len(data):
+                    cmd_byte: int = data[i]
+                    if (cmd_byte & 0x80) != 0:
+                        result.append(cmd_byte)
+                        result.append(data[i + 1])
+                    else:
+                        result.append(cmd_byte)
+                        result.append(0xFF)
+                    i += 2
+                return result
+
+        module = MockModule(VerificationMismatchSpiBus())
+        config = FrequencyCalculationConfig(osc_freq_hz=32_000_000)
+        result = await Rfm9xSx127xHandler.write_and_verify_frequency_for_khz(module, config, 415000)
+        assert result[0] is False

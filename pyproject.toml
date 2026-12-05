@@ -337,6 +337,12 @@ ignore = [
 "tests/test_lora_module_detection.py" = ["E402", "B017"]
 "tests/framework/test_application.py" = ["B017"]
 "src/pi_lora/framework/application.py" = ["UP037"]
+# Plan-8 Fix 9 (§14.10) uses the culture-correct EAFP try/except/pass idiom for
+# the duck-typing guard on set_scheduler_registration. SIM105 would prefer
+# contextlib.suppress(AttributeError), but the repo culture forbids
+# contextlib.suppress(Exception) wrapping cleanup loops and prefers explicit
+# try/except. Silence the stylistic suggestion here to keep ruff at 0 findings.
+"src/pi_lora/framework/module_manager.py" = ["SIM105"]
 
 # Tests that verify simulated SPI failures use bare Exception intentionally.
 "tests/test_fakes.py" = ["B017"]

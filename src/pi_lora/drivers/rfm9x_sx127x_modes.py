@@ -49,6 +49,17 @@ if TYPE_CHECKING:
 
 from ..types import LoraMode, MetaModeBits, ModeBits, StateBits
 
+# PLAN-8 FIX (Issue §14.12): SchedulerRegistration blackboard key contract.
+# Root cause: framework/scheduler.py defines SchedulerRegistration as a
+# @runtime_checkable type, and every state class reads it via the Blackboard key
+# "_scheduler_registration" (12+ call sites in this file). A bare string literal
+# at each site could silently diverge if any typo drifted the key away from the
+# single source of truth, causing lookups to return None and silently disabling
+# scheduler opt-in/opt-out. Centralizing the literal here enforces DRY so the
+# contract cannot drift. Cross-reference: framework/scheduler.py,
+# rfm9x_sx127x_blackboard.py. Behavior-neutral (pure DRY consolidation).
+_SCHEDULER_REGISTRATION_KEY: str = "_scheduler_registration"
+
 logger = logging.getLogger(__name__)
 
 __all__: list[str] = [
@@ -452,7 +463,22 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
         STATE_BITS = StateBits.UNDEFINED_STATE
 
     def on_entry(self, module: "Rfm9xSx127xModule", blackboard: "Blackboard") -> None:
-        """Called when the device is entered into this mode."""
+        """Called when the device is entered into this mode.
+
+        NOTE: super().on_entry() is called FIRST in this base implementation.
+        Operational subclasses call super().on_entry() FIRST, then opt-in to the
+        scheduler via blackboard.get("_scheduler_registration") -> set_timer_interval()
+        /set_idle_enabled(). This order ensures base logging happens before
+        state-specific setup.
+
+        PLAN-8 FIX (Issue §14.12): Documentation of the intentional super() call
+        order contract. Root cause: the entry sequence order (base logging vs.
+        scheduler opt-in) is behavior-sensitive but was never documented at the
+        base class, so subclasses could silently diverge from the contract.
+        Cross-reference: framework/scheduler.py SchedulerRegistration opt-in/blackboard
+        key, operational subclass on_entry overrides. Behavior-neutral (documentation
+        only; no code behavior or signature change).
+        """
         logger.info(
             "[SPI:%s CE:%s] Entering state: %s",
             module.get_spi_device_id(),
@@ -461,7 +487,24 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
         )
 
     def on_exit(self, module: "Rfm9xSx127xModule", blackboard: "Blackboard") -> None:
-        """Called when the device is exited from this mode."""
+        """Called when the device is exited from this mode.
+
+        NOTE: super().on_exit() is called LAST in operational subclasses.
+        Operational subclasses perform scheduler opt-out FIRST (via
+        blackboard.get("_scheduler_registration") -> set_timer_interval(None)/
+        set_idle_enabled(False)), then call super().on_exit(). This intentional
+        order difference ensures scheduler cleanup happens before base logging,
+        preventing stray timer/idle events during transition.
+
+        PLAN-8 FIX (Issue §14.12): Documentation of the intentional super() call
+        order contract. Root cause: the exit sequence order (scheduler opt-out
+        vs. base logging) is behavior-sensitive but was never documented at the
+        base class, so subclasses could silently diverge from the contract and
+        emit stray scheduler events during transitions. Cross-reference:
+        framework/scheduler.py SchedulerRegistration opt-out/blackboard key,
+        operational subclass on_exit overrides. Behavior-neutral (documentation
+        only; no code behavior or signature change).
+        """
         logger.info(
             "[SPI:%s CE:%s] Exiting state: %s",
             module.get_spi_device_id(),
@@ -495,6 +538,51 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
     ) -> None:
         raise NotImplementedError(f"{type(self).__name__}.on_interrupt not implemented")
 
+    def _opt_in_to_scheduler(
+        self,
+        module: "Rfm9xSx127xModule",
+        blackboard: "Blackboard",
+        interval: float | None,
+        idle_enabled: bool,
+    ) -> None:
+        """Opt in to timer/idle events via scheduler registration.
+
+        Helper to eliminate boilerplate in operational state classes.
+
+        Args:
+            module: The module instance.
+            blackboard: The module's blackboard.
+            interval: Timer interval in seconds (None to skip timer opt-in).
+            idle_enabled: Whether to enable IDLE events.
+        """
+        # PLAN-8 FIX (Issue §14.12): Centralize scheduler opt-in via blackboard key.
+        # Prevents duplication across operational state classes.
+        sched = cast(SchedulerRegistration, blackboard.get(_SCHEDULER_REGISTRATION_KEY))
+        if sched is not None:
+            if interval is not None:
+                sched.set_timer_interval(module, interval)
+            if idle_enabled:
+                sched.set_idle_enabled(module, True)
+
+    def _opt_out_from_scheduler(
+        self,
+        module: "Rfm9xSx127xModule",
+        blackboard: "Blackboard",
+    ) -> None:
+        """Opt out from timer/idle events via scheduler registration.
+
+        Helper to eliminate boilerplate in operational state classes.
+
+        Args:
+            module: The module instance.
+            blackboard: The module's blackboard.
+        """
+        # PLAN-8 FIX (Issue §14.12): Centralize scheduler opt-out via blackboard key.
+        sched = cast(SchedulerRegistration, blackboard.get(_SCHEDULER_REGISTRATION_KEY))
+        if sched is not None:
+            sched.set_timer_interval(module, None)
+            sched.set_idle_enabled(module, False)
+
 
     # PLAN-4 FIX (Issue 4): on_jiffy/on_idle/on_interrupt are dispatched by the
     # module's _event_loop() based on event type. Callers pass the module-owned
@@ -505,28 +593,58 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
 
 
 class ErrorState(Rfm9xSx127xMode):
-    """Pseudo-state indicating unrecoverable error (0x10)."""
+    """Pseudo-state indicating unrecoverable error (0x10).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.ERROR_STATE
 
 
 class NotARfm9xSx127xDeviceState(Rfm9xSx127xMode):
-    """Pseudo-state indicating device is not RFM9X/SX127X (0x20)."""
+    """Pseudo-state indicating device is not RFM9X/SX127X (0x20).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.NOT_A_RFM9X_SX127X_DEVICE
 
 
 class UndefinedState(Rfm9xSx127xMode):
-    """Pseudo-state for completely undefined state (0x30)."""
+    """Pseudo-state for completely undefined state (0x30).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.UNDEFINED_STATE
 
 
 class UnknownState(Rfm9xSx127xMode):
-    """Pseudo-state for lost track of device state (0x40)."""
+    """Pseudo-state for lost track of device state (0x40).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states. on_entry (below) is the sole override: it delegates
+    the reset side-effect to module.request_reset_transition() rather than raising,
+    so entry into UNKNOWN_STATE always recovers via reset.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.UNKNOWN_STATE
@@ -550,7 +668,15 @@ class UnknownState(Rfm9xSx127xMode):
 
 
 class ResetState(Rfm9xSx127xMode):
-    """Pseudo-state for resetting device to known state (0x50)."""
+    """Pseudo-state for resetting device to known state (0x50).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states. on_event is an intentional async no-op (not a raise):
+    the event loop must survive dispatch into RESET_STATE without raising.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.RESET_STATE
@@ -581,14 +707,28 @@ class ResetState(Rfm9xSx127xMode):
 
 
 class FskOokSleepState(Rfm9xSx127xMode):
-    """FSK/OOK Sleep mode (0x00)."""
+    """FSK/OOK Sleep mode (0x00).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_SLEEP
 
 
 class LoraSleepState(Rfm9xSx127xMode):
-    """LoRa Sleep mode (0x08)."""
+    """LoRa Sleep mode (0x08).
+
+    PLAN-8 FIX (Issue §14.12): This pseudo-state does not handle TIMER/IDLE/INTERRUPT
+    events. The base class on_jiffy/on_idle/on_interrupt raise NotImplementedError,
+    which is a subclass of Exception (not BaseException); the event loop's standard
+    `except Exception:` handler catches and logs it. This is expected/intentional
+    behavior for pseudo-states.
+    """
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_SLEEP
@@ -608,21 +748,13 @@ class FskOokStandbyState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 1.0)
-            sched.set_idle_enabled(module, True)
+        self._opt_in_to_scheduler(module, blackboard, interval=1.0, idle_enabled=True)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -666,21 +798,13 @@ class LoraStandbyState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 1.0)
-            sched.set_idle_enabled(module, True)
+        self._opt_in_to_scheduler(module, blackboard, interval=1.0, idle_enabled=True)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -724,21 +848,13 @@ class FskOokFstxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -782,21 +898,13 @@ class LoraFstxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -840,21 +948,13 @@ class FskOokFsrxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -898,21 +998,13 @@ class LoraFsrxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -956,21 +1048,13 @@ class FskOokTxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -1014,21 +1098,13 @@ class LoraTxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -1072,21 +1148,13 @@ class FskOokRxState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, True)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=True)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -1130,21 +1198,13 @@ class LoraRxContinuousState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, True)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=True)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -1188,21 +1248,13 @@ class LoraRxSingleState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, True)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=True)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(
@@ -1246,21 +1298,13 @@ class LoraCadState(Rfm9xSx127xMode):
     def on_entry(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-in to timer/idle per state via SchedulerRegistration.
         super().on_entry(module, blackboard)
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, 0.1)
-            sched.set_idle_enabled(module, False)
+        self._opt_in_to_scheduler(module, blackboard, interval=0.1, idle_enabled=False)
 
     def on_exit(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): opt-out on exit so downstream state controls its own events.
-        sched = cast(SchedulerRegistration, blackboard.get("_scheduler_registration"))
-        if sched is not None:
-            sched.set_timer_interval(module, None)
-            sched.set_idle_enabled(module, False)
+        self._opt_out_from_scheduler(module, blackboard)
         super().on_exit(module, blackboard)
 
     async def on_jiffy(

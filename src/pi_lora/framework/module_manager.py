@@ -196,8 +196,16 @@ class ModuleManager:
                 # raising AttributeError, which would otherwise be caught by the rollback handler
                 # and change the exception semantics the rollback tests assert on. Real
                 # Rfm9xSx127xModule instances set the scheduler reference for opt-in idle.
-                if hasattr(module, "set_scheduler_registration"):
+                # Guarded so test doubles (object()) without the method skip cleanly instead of
+                # raising AttributeError, which would otherwise be caught by the rollback handler
+                # and change the exception semantics the rollback tests assert on. Real
+                # Rfm9xSx127xModule instances set the scheduler reference for opt-in idle.
+                # PLAN-8 FIX (§14.10): Replace hasattr with try/except (EAFP pattern).
+                try:
                     module.set_scheduler_registration(scheduler)
+                except AttributeError:
+                    # Test double without set_scheduler_registration — skip cleanly
+                    pass
 
                 # Plan-13 registration order + pending list pattern
                 # (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md).

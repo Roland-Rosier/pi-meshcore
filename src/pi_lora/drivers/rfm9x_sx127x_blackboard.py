@@ -70,6 +70,15 @@ class Blackboard:
         even though the elements are ints, not strings. The blackboard is
         designed for simple state tracking (enum values, ints, strings) and
         callers should restrict stored values to non-generic types.
+
+        WARNING: this method does NOT validate generic type arguments. Passing
+        ``list[str]`` as ``type_`` will only verify the value is a ``list``,
+        NOT that its elements are strings. For type-safe generic validation,
+        use explicit assertions after retrieval.
+
+        # PLAN-8 FIX (§14.11): Added WARNING documenting generic type erasure
+        limitation of ``isinstance()`` for ``get_typed``; docstring-only, no
+        change to signature or body.
         """
         value = self._store.get(key)
         if isinstance(value, type_):
