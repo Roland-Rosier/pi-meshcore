@@ -23,6 +23,20 @@ from ..types import StateBits
 
 T = TypeVar('T')
 
+__all__ = [
+    "EventType",
+    "StopMode",
+    "ModuleEvent",
+    "TimerEvent",
+    "InterruptEvent",
+    "CommandEvent",
+    "StateChangeEvent",
+    "InitDoneEvent",
+    "EventHandler",
+    "is_state_change_event",
+    "is_init_done_event",
+]
+
 
 class EventType(Enum):
     """Types of events that can be posted to a module's event queue."""
@@ -32,6 +46,7 @@ class EventType(Enum):
     INTERRUPT = "interrupt"
     COMMAND = "command"
     STATE_CHANGE = "state_change"
+    INIT_DONE = "init_done"  # PLAN-9 FIX (Issue): add INIT_DONE event type; see docs/coding_culture.md and framework/events.py
 
 
 class StopMode(Enum):
@@ -81,6 +96,15 @@ class StateChangeEvent:
     reason: str
 
 
+@dataclass(frozen=True)
+class InitDoneEvent:
+    """Payload for INIT_DONE events."""
+
+    final_state: StateBits
+    success: bool
+    detail: str = ""  # PLAN-9 FIX (Issue): add InitDoneEvent payload; see docs/coding_culture.md and framework/events.py
+
+
 class EventHandler(Generic[T], Protocol):
     """Protocol for objects that handle ModuleEvent instances."""
 
@@ -89,3 +113,7 @@ class EventHandler(Generic[T], Protocol):
 
 def is_state_change_event(event: ModuleEvent[Any]) -> TypeGuard[ModuleEvent[StateChangeEvent]]:
     return event.event_type == EventType.STATE_CHANGE
+
+
+def is_init_done_event(event: ModuleEvent[Any]) -> TypeGuard[ModuleEvent[InitDoneEvent]]:
+    return event.event_type == EventType.INIT_DONE  # PLAN-9 FIX (Issue): add is_init_done_event TypeGuard; see docs/coding_culture.md and framework/events.py

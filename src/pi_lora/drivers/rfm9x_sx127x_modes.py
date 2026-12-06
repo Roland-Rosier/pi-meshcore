@@ -26,6 +26,7 @@ Bit layout of RegOpMode:
 """
 
 import logging
+from collections.abc import Callable
 from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any, cast
 
@@ -59,6 +60,11 @@ from ..types import LoraMode, MetaModeBits, ModeBits, StateBits
 # contract cannot drift. Cross-reference: framework/scheduler.py,
 # rfm9x_sx127x_blackboard.py. Behavior-neutral (pure DRY consolidation).
 _SCHEDULER_REGISTRATION_KEY: str = "_scheduler_registration"
+# PLAN-9 FIX (Issue 1): Blackboard key for INIT_DONE notifier lambda. Centralized to prevent
+# typos and enforce single source of truth (DRY), mirroring _SCHEDULER_REGISTRATION_KEY.
+# Defined here (needed by rfm9x_sx127x_module.py Step 2 import) but used by
+# ResetState.on_entry() (Step 3). Cross-reference: framework/events.py, module.py.
+_INIT_DONE_NOTIFIER_KEY: str = "_init_done_notifier"
 
 logger = logging.getLogger(__name__)
 
@@ -680,6 +686,36 @@ class ResetState(Rfm9xSx127xMode):
 
     class _Constants(Enum):
         STATE_BITS = StateBits.RESET_STATE
+
+    def on_entry(
+        self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
+    ) -> None:
+        """Called when entering RESET_STATE - emit INIT_DONE event via blackboard notifier.
+
+        super-first contract (documented in Rfm9xSx127xMode base): parent logs the
+        entry first, then state-specific work. Cross-reference: rfm9x_sx127x_module.py
+        _notify_init_done, framework/events.py InitDoneEvent, EventType.INIT_DONE.
+        """
+        super().on_entry(module, blackboard)  # Parent logs the entry (super-first)
+
+        # PLAN-9 FIX (Step 3): emit INIT_DONE via the blackboard notifier closure
+        # installed in Rfm9xSx127xModule.__init__. blackboard.get() returns `object`,
+        # which is not callable under mypy --strict, so cast to the callable closure
+        # shape (same idiom as _opt_in_to_scheduler). The is-not-None guard covers the
+        # theoretical uninstalled edge case. Single source of truth key
+        # _INIT_DONE_NOTIFIER_KEY (DRY). Cross-reference: rfm9x_sx127x_module.py,
+        # framework/events.py InitDoneEvent, EventType.INIT_DONE.
+        notifier = cast(
+            Callable[
+                ["Rfm9xSx127xModule", StateBits, bool, str],
+                None,
+            ],
+            blackboard.get(_INIT_DONE_NOTIFIER_KEY),
+        )
+        if notifier is not None:
+            # Emit INIT_DONE with current state (RESET_STATE), success=True, detail.
+            # current_state_instance is already ResetState (set by set_current_state()).
+            notifier(module, StateBits.RESET_STATE, True, "reset_complete")
 
     async def on_event(
         self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule", blackboard: "Blackboard"

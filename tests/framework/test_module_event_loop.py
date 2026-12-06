@@ -654,3 +654,58 @@ class TestRapidOptOutOptIn:
         assert sched._generation == gen_before + 1
 
         await sched.stop()
+
+
+class TestInitDoneEvent:
+    """Verify INIT_DONE event emission, buffering, and waiter integration."""
+
+    @pytest.mark.asyncio
+    async def test_init_done_emitted_on_reset_state_entry(
+        self, module: Any
+    ) -> None:
+        """ResetState.on_entry posts INIT_DONE via blackboard notifier."""
+        from pi_lora.drivers.rfm9x_sx127x_modes import StateBits
+        from pi_lora.framework.events import EventType, is_init_done_event
+
+        # Transition to RESET_STATE fires ResetState.on_entry() -> INIT_DONE into queue.
+        module.set_current_state(StateBits.RESET_STATE)
+        await module.start_event_loop()
+
+        # wait_for_event: buffer empty at first await -> waiter mechanism receives it.
+        event = await module.wait_for_event(
+            EventType.INIT_DONE,
+            predicate=lambda e: is_init_done_event(e)
+            and e.payload is not None
+            and e.payload.success is True,
+            timeout=1.0,
+        )
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        assert event is not None
+        assert event.event_type == EventType.INIT_DONE
+        assert is_init_done_event(event)
+        assert event.payload is not None
+        assert event.payload.final_state == StateBits.RESET_STATE
+        assert event.payload.success is True
+        assert event.payload.detail == "reset_complete"
+
+    @pytest.mark.asyncio
+    async def test_init_done_historical_replay(self, module: Any) -> None:
+        """INIT_DONE event is buffered and replayed to late waiters."""
+        from pi_lora.drivers.rfm9x_sx127x_modes import StateBits
+        from pi_lora.framework.events import EventType, is_init_done_event
+
+        module.set_current_state(StateBits.RESET_STATE)
+        await module.start_event_loop()
+        await asyncio.sleep(0.05)  # Let the loop buffer the INIT_DONE event
+        await module.stop_event_loop(StopMode.CANCEL_ALL)
+
+        # Late waiter replays the buffered INIT_DONE from _event_buffer.
+        event = await module.wait_for_event(
+            EventType.INIT_DONE,
+            predicate=lambda e: is_init_done_event(e) and e.payload is not None,
+            timeout=0.1,
+        )
+        assert event is not None
+        assert event.payload is not None
+        assert event.payload.final_state == StateBits.RESET_STATE

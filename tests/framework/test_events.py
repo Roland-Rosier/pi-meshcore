@@ -23,11 +23,13 @@ from pi_lora.drivers.rfm9x_sx127x_modes import StateBits
 from pi_lora.framework.events import (
     CommandEvent,
     EventType,
+    InitDoneEvent,
     InterruptEvent,
     ModuleEvent,
     StateChangeEvent,
     StopMode,
     TimerEvent,
+    is_init_done_event,
 )
 
 
@@ -48,6 +50,9 @@ class TestEventType:
 
     def test_state_change_value(self) -> None:
         assert EventType.STATE_CHANGE.value == "state_change"
+
+    def test_init_done_value(self) -> None:
+        assert EventType.INIT_DONE.value == "init_done"
 
 
 class TestStopMode:
@@ -138,3 +143,41 @@ class TestStateChangeEvent:
         event = StateChangeEvent(new_state=StateBits.LORA_SLEEP, reason="test")
         assert event.new_state == StateBits.LORA_SLEEP
         assert event.reason == "test"
+
+
+class TestInitDoneEvent:
+    """Verify InitDoneEvent dataclass and TypeGuard."""
+
+    def test_creation_with_all_fields(self) -> None:
+        event = InitDoneEvent(
+            final_state=StateBits.RESET_STATE,
+            success=True,
+            detail="reset_complete",
+        )
+        assert event.final_state == StateBits.RESET_STATE
+        assert event.success is True
+        assert event.detail == "reset_complete"
+
+    def test_creation_with_default_detail(self) -> None:
+        event = InitDoneEvent(final_state=StateBits.RESET_STATE, success=False)
+        assert event.final_state == StateBits.RESET_STATE
+        assert event.success is False
+        assert event.detail == ""
+
+    def test_frozen_immutability(self) -> None:
+        event = InitDoneEvent(final_state=StateBits.RESET_STATE, success=True)
+        with pytest.raises(Exception):  # noqa: B017
+            event.detail = "modified"
+
+    def test_type_guard(self) -> None:
+        from pi_lora.framework.events import EventType, ModuleEvent
+
+        event = ModuleEvent(
+            event_type=EventType.INIT_DONE,
+            payload=InitDoneEvent(
+                final_state=StateBits.RESET_STATE, success=True
+            ),
+        )
+        assert is_init_done_event(event) is True
+        other = ModuleEvent(event_type=EventType.STATE_CHANGE)
+        assert is_init_done_event(other) is False

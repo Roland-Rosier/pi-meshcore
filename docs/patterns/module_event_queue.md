@@ -15,6 +15,7 @@ flowchart TB
     InterruptBridge["InterruptBridge\nGPIO callback"] -->|put INTERRUPT| Queue
     CommandBus["CommandBus\ndispatch"] -->|put COMMAND| Queue
     StateChange["set_current_state()\n/ request_reset_transition()"] -->|put STATE_CHANGE| Queue
+    ResetState["ResetState.on_entry()\nblackboard notifier"] -->|put INIT_DONE| Queue
 
     %% Core queue
     Queue["asyncio.Queue[ModuleEvent]\nUNBOUNDED\nput_nowait() safe in __init__"] --> Loop
@@ -143,6 +144,7 @@ Defined in `src/pi_lora/framework/events.py`:
 | `INTERRUPT` | `InterruptEvent(gpio_pin)` | `InterruptBridge._interrupt_task()` |
 | `COMMAND` | `CommandEvent(command)` | `CommandBus.execute()` |
 | `STATE_CHANGE` | `StateChangeEvent(new_state, reason)` | `set_current_state()` / `request_reset_transition()` |
+| `INIT_DONE` | `InitDoneEvent(final_state, success, detail)` | `ResetState.on_entry()` via blackboard notifier |
 
 ---
 

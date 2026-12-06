@@ -18,7 +18,7 @@ Provides `Rfm9xSx127xModule` as a stateful wrapper that manages transitions
 between concrete ``Rfm9xSx127xMode`` subclasses (sleep, standby, FSTX, etc.)
 using a shared ``state_instances`` dictionary to avoid redundant object creation.
 """
-
+from __future__ import annotations
 
 import asyncio
 import logging
@@ -31,7 +31,11 @@ from typing import TYPE_CHECKING, Any
 
 from .rfm9x_sx127x_blackboard import Blackboard, VerificationState
 from .rfm9x_sx127x_handler import FrequencyCalculationConfig, Rfm9xSx127xHandler
-from .rfm9x_sx127x_modes import Rfm9xSx127xMode, StateBitsMapping
+from .rfm9x_sx127x_modes import (  # PLAN-9 FIX (Issue 1): DRY blackboard key for INIT_DONE notifier; defined once in rfm9x_sx127x_modes.py
+    _INIT_DONE_NOTIFIER_KEY,
+    Rfm9xSx127xMode,
+    StateBitsMapping,
+)
 from .rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from .spi.bus import SpiBus, SpiBusError
 from .spi.factory import SpiBusFactory
@@ -43,6 +47,7 @@ from .spi.factory import SpiBusFactory
 # Cross-reference: framework/events.py StateChangeEvent, types.py StateBits.RESET_STATE
 from ..framework.events import (
     EventType,
+    InitDoneEvent,
     InterruptEvent,
     ModuleEvent,
     StateChangeEvent,
@@ -113,6 +118,34 @@ class Rfm9xSx127xModule:
         # rfm9x_sx127x_blackboard.py, rfm9x_sx127x_modes.py UnknownState.on_entry().
         self._blackboard: Blackboard = Blackboard()
         self._blackboard.set("pending_verification_read", VerificationState.VERIFICATION_IDLE)
+
+        # PLAN-9 FIX (Issue 1): Install INIT_DONE notifier lambda in blackboard for
+        # "friend" access. The reset completion signal was previously only observable
+        # via STATE_CHANGE to RESET_STATE, conflating state transition with
+        # initialization completion. This closure provides a dedicated event type
+        # (EventType.INIT_DONE) for consumers to wait on without parsing STATE_CHANGE.
+        # Ordering: runs after _blackboard exists and before set_current_state() so
+        # ResetState.on_entry() can retrieve it. Single-threaded __init__ -> no race.
+        # Cross-reference: framework/events.py InitDoneEvent, rfm9x_sx127x_modes.py
+        # _INIT_DONE_NOTIFIER_KEY.
+        def _notify_init_done(
+            module: Rfm9xSx127xModule,
+            final_state: StateBits,
+            success: bool,
+            detail: str = "",
+        ) -> None:
+            init_event = ModuleEvent(
+                event_type=EventType.INIT_DONE,
+                payload=InitDoneEvent(
+                    final_state=final_state,
+                    success=success,
+                    detail=detail,
+                ),
+                source="reset_state.on_entry",
+            )
+            module.event_queue.put_nowait(init_event)
+
+        self._blackboard.set(_INIT_DONE_NOTIFIER_KEY, _notify_init_done)
 
         # Event loop infrastructure — created before set_current_state() so
         # UnknownState.on_entry() → request_reset_transition() can put_nowait() the
@@ -512,7 +545,7 @@ class Rfm9xSx127xModule:
     # scheduler.register_module(). Root cause: state classes had no access to scheduler
     # registration before this API. Cross-reference: framework/scheduler.py SchedulerRegistration,
     # rfm9x_sx127x_blackboard.py Blackboard.get().
-    def set_scheduler_registration(self, scheduler_registration: "SchedulerRegistration") -> None:
+    def set_scheduler_registration(self, scheduler_registration: SchedulerRegistration) -> None:
         """Store scheduler registration in blackboard for state access.
 
         Called by ModuleManager after scheduler.register_module().
@@ -533,7 +566,7 @@ class Rfm9xSx127xModule:
             raise TypeError("scheduler_registration must implement SchedulerRegistration protocol")
         self._blackboard.set("_scheduler_registration", scheduler_registration)
 
-    def get_scheduler_registration(self) -> "SchedulerRegistration | None":
+    def get_scheduler_registration(self) -> SchedulerRegistration | None:
         """Retrieve scheduler registration from blackboard (for testing/debugging)."""
         reg = self._blackboard.get("_scheduler_registration")
         return reg if isinstance(reg, SchedulerRegistration) else None
