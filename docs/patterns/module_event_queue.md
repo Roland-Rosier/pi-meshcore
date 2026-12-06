@@ -37,11 +37,11 @@ flowchart TB
 
     %% State machine
     StateInstance --> Modes["Rfm9xSx127xMode subclasses\n(Sleep, Standby, FSTX, FS_RX, Tx, Rx, ...)"]
-    Modes --> StateChange["request_reset_transition()\n→ queues STATE_CHANGE"]
+    Modes --> RequestResetTransition["request_reset_transition()\n→ queues STATE_CHANGE"]
 
     %% Lifecycle
-    Loop -.->|start_event_loop()| Start["create_task(_event_loop())"]
-    Loop -.->|stop_event_loop(StopMode)| StopModes
+    Loop -.->|"start_event_loop()"| Start["create_task(_event_loop())"]
+    Loop -.->|"stop_event_loop(StopMode)"| StopModes
 
     subgraph StopModes [StopMode Variants]
         DRAIN["DRAIN\ncancel task → await drain"]
