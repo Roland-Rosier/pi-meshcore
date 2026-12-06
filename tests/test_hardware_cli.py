@@ -34,8 +34,8 @@ from rich.console import Console
 import pi_lora.cli.test as _test_cmd
 from pi_lora.framework.events import (
     EventType,
+    InitDoneEvent,
     ModuleEvent,
-    StateChangeEvent,
 )
 from pi_lora.framework.exceptions import (
     AssemblyNotFoundError,
@@ -43,9 +43,13 @@ from pi_lora.framework.exceptions import (
 )
 from pi_lora.types import StateBits
 
-_SUCCESSFUL_EVENT: ModuleEvent[StateChangeEvent] = ModuleEvent(
-    event_type=EventType.STATE_CHANGE,
-    payload=StateChangeEvent(new_state=StateBits.RESET_STATE, reason="test_hardware_command"),
+_SUCCESSFUL_EVENT: ModuleEvent[InitDoneEvent] = ModuleEvent(
+    event_type=EventType.INIT_DONE,
+    payload=InitDoneEvent(
+        final_state=StateBits.RESET_STATE,
+        success=True,
+        detail="reset_complete",
+    ),
 )
 
 
@@ -113,7 +117,7 @@ async def _run_hardware(
             output = capture.getvalue()
             return (
                 0
-                if "All modules transitioned to RESET_STATE successfully" in output
+                if "All modules initialized successfully" in output
                 else 1
             )
     return 0
@@ -147,7 +151,7 @@ class TestHardwareResetStateSuccess:
 
         assert exit_code == 0, f"Expected exit 0, got {exit_code}: {capture.getvalue()}"
         assert (
-            "All modules transitioned to RESET_STATE successfully" in capture.getvalue()
+            "All modules initialized successfully" in capture.getvalue()
         )
         mock_application.start.assert_awaited_once_with(assembly_name="default")
         mock_application.stop.assert_awaited_once()
@@ -179,7 +183,7 @@ class TestHardwareTimeout:
         )
 
         assert exit_code == 1, f"Expected exit 1, got {exit_code}: {capture.getvalue()}"
-        assert "did not reach RESET_STATE" in capture.getvalue()
+        assert "did not complete initialization" in capture.getvalue()
         mock_application.stop.assert_awaited_once()
 
 
@@ -275,7 +279,7 @@ class TestHardwareFilterOptions:
 
         assert exit_code == 0, f"Expected exit 0, got {exit_code}: {capture.getvalue()}"
         assert (
-            "All modules transitioned to RESET_STATE successfully" in capture.getvalue()
+            "All modules initialized successfully" in capture.getvalue()
         )
         kwargs = mock_application.get_assembly_config.call_args.kwargs
         assert kwargs.get("spi_device_id") == 0

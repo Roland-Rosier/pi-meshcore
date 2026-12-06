@@ -97,6 +97,6 @@ class TestHardwareCliIntegration:
         exit_code = await _run_hardware(capture, mock_application, assembly_name="default")
 
         assert exit_code == 0, f"Expected exit 0, got {exit_code}: {capture.getvalue()}"
-        assert "All modules transitioned to RESET_STATE successfully" in capture.getvalue()
+        assert "All modules initialized successfully" in capture.getvalue()
         mock_application.start.assert_awaited_once_with(assembly_name="default")
         mock_application.stop.assert_awaited_once()

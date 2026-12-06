@@ -149,7 +149,7 @@ class TestHardwareCommandAwaited:
         _assert_no_coroutine_warning(flagged)
         assert exit_code == 0, f"Expected exit 0, got {exit_code}: {capture.getvalue()}"
         assert (
-            "All modules transitioned to RESET_STATE successfully" in capture.getvalue()
+            "All modules initialized successfully" in capture.getvalue()
         ), capture.getvalue()
         application.start.assert_awaited_once_with(assembly_name="default")
         application.stop.assert_awaited_once()
