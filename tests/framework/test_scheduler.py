@@ -173,6 +173,7 @@ class TestTimerScheduler:
         assert mock_module not in ts._tasks
         assert mock_module not in ts._failure_counts
         assert mock_module not in ts._last_failure_log
+        assert mock_module not in ts._generations
 
     @pytest.mark.asyncio
     async def test_timer_task_survives_put_failure(self) -> None:
@@ -1129,6 +1130,93 @@ class TestScheduler:
             assert type(got) is type(want)
             assert got.args == want.args
 
+
+class TestTimerSchedulerPerModuleGeneration:
+    """Verify per-module generation tracking isolates modules correctly."""
+
+    @pytest.mark.asyncio
+    async def test_opt_out_one_module_does_not_affect_other(
+        self, mock_module: MagicMock
+    ) -> None:
+        """Opting out module_a must not kill module_b's timer task."""
+        sched = TimerScheduler()
+        await sched.start()
+
+        module_a = MagicMock()
+        module_a.event_queue = asyncio.Queue()
+        module_b = MagicMock()
+        module_b.event_queue = asyncio.Queue()
+
+        sched.register_module(module_a, interval=0.01)
+        sched.register_module(module_b, interval=0.01)
+        await asyncio.sleep(0.05)  # Let tasks start
+
+        # Opt out module_a
+        sched.set_interval(module_a, None)
+        await asyncio.sleep(0.05)
+
+        # module_b's task should still be running
+        assert module_b in sched._tasks
+        assert not sched._tasks[module_b].done()
+
+        # module_a's task should be cancelled
+        assert module_a not in sched._tasks or sched._tasks[module_a].done()
+
+        await sched.stop()
+
+    @pytest.mark.asyncio
+    async def test_generation_increment_per_module(
+        self, mock_module: MagicMock
+    ) -> None:
+        """Each module's generation increments independently."""
+        sched = TimerScheduler()
+        await sched.start()
+        sched.register_module(mock_module, interval=0.01)
+        await asyncio.sleep(0.05)
+
+        # Register a second module to prove isolation.
+        other = MagicMock()
+        other.event_queue = asyncio.Queue()
+        sched.register_module(other, interval=0.01)
+        await asyncio.sleep(0.05)
+
+        # No opt-out entry yet; defaults to 0 via .get.
+        assert sched._generations.get(mock_module, 0) == 0
+        assert sched._generations.get(other, 0) == 0
+
+        # Opt out only mock_module; its generation increments, other's stays.
+        sched.set_interval(mock_module, None)
+        assert sched._generations.get(mock_module, 0) == 1
+        assert sched._generations.get(other, 0) == 0
+
+        await sched.stop()
+
+    @pytest.mark.asyncio
+    async def test_unregister_cleans_generation_entry(
+        self, mock_module: MagicMock
+    ) -> None:
+        """Unregistering a module cleans up its generation entry."""
+        sched = TimerScheduler()
+        await sched.start()
+        sched.register_module(mock_module, interval=0.01)
+        await asyncio.sleep(0.05)
+
+        # Verify generation entry exists (created on opt-out).
+        sched.set_interval(mock_module, None)
+        assert mock_module in sched._generations
+
+        # Opt back in, then unregister.
+        sched.set_interval(mock_module, 0.01)
+        await asyncio.sleep(0.05)
+        assert mock_module in sched._generations
+
+        await sched.unregister_module(mock_module)
+
+        # Generation entry should be cleaned up
+        assert mock_module not in sched._generations
+
+        await sched.stop()
+
     @pytest.mark.asyncio
     async def test_stop_reverse_order(self) -> None:
         sched = Scheduler()
@@ -1224,7 +1312,7 @@ async def test_timer_task_stale_generation_exits() -> None:
     ts = TimerScheduler()
     ts._intervals[module] = 1.0
     ts._running = True
-    stale_generation = ts._generation + 1
+    stale_generation = ts._generations.get(module, 0) + 1
     ticks: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:

@@ -643,15 +643,15 @@ class TestRapidOptOutOptIn:
         sched.register_module(module, interval=1.0)
         await asyncio.sleep(0.05)
 
-        gen_before = sched._generation
+        gen_before = sched._generations.get(module, 0)
         old_task = sched._tasks[module]
         sched.set_interval(module, None)
         await asyncio.gather(old_task, return_exceptions=True)
-        assert sched._generation == gen_before + 1
+        assert sched._generations.get(module, 0) == gen_before + 1
 
         # Opt-in does NOT increment generation (only opt-out does).
         sched.set_interval(module, 2.0)
-        assert sched._generation == gen_before + 1
+        assert sched._generations.get(module, 0) == gen_before + 1
 
         await sched.stop()
 

@@ -109,7 +109,7 @@ async def test_hardware_impl(
         for module in modules:
             event = await module.wait_for_event(
                 EventType.INIT_DONE,
-                lambda e: is_init_done_event(e),
+                is_init_done_event,
                 timeout=5.0,
             )
             if event is None:
