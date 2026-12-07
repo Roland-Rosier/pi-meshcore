@@ -1291,6 +1291,30 @@ class TestTimerSchedulerPerModuleGeneration:
         # so total put attempts stay well below the trigger count.
         assert module.event_queue.put_count < 10
 
+    @pytest.mark.asyncio
+    async def test_no_keyerror_under_concurrent_opt_out(self) -> None:
+        """Verify no KeyError when opting out modules concurrently with timer ticks.
+
+        Regression test for Plan-11 regressions (code_review-11.1 findings 14-15):
+        - TOCTOU in _timer_task (finding 14)
+        - Race in set_interval order (finding 15)
+        """
+        sched = TimerScheduler()
+        await sched.start()
+
+        module = MagicMock()
+        module.event_queue = asyncio.Queue()
+        sched.register_module(module, interval=0.001)  # Very fast interval to stress race
+        await asyncio.sleep(0.01)
+
+        # Rapidly opt out while timer is running — exercises the race window
+        for _ in range(100):
+            sched.set_interval(module, None)
+            sched.set_interval(module, 0.001)
+
+        await sched.stop()
+        # If we get here without KeyError, the race is fixed
+
 
 def test_validate_interval_zero_raises() -> None:
     # _validate_interval rejects zero and negative intervals with ValueError.

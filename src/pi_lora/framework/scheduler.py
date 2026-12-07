@@ -88,13 +88,9 @@ class TimerScheduler:
         if module not in self._registered:
             raise ValueError(f"Module {module} not registered with TimerScheduler")
         if interval is None:
-            # 1. Increment THIS MODULE's generation to invalidate its running task
-            # PLAN-11 FIX: Per-module generation — only the opting-out module's
-            # tasks are invalidated. Other modules' tasks continue unaffected.
-            self._generations[module] = self._generations.get(module, 0) + 1
-            # 2. Remove from _intervals FIRST — prevents new loop iterations
-            self._intervals.pop(module, None)
-            # 3. Cancel task if exists
+            # 1. Cancel task FIRST to prevent it from accessing _intervals after pop.
+            # task.cancel() schedules cancellation at next await; the task may run
+            # one more loop iteration before stopping.
             task = self._tasks.pop(module, None)
             if task is not None and not task.done():
                 task.cancel()
@@ -102,6 +98,14 @@ class TimerScheduler:
                 # The task checks its generation at loop top and exits if stale.
                 # This prevents concurrent tasks on rapid opt-out/opt-in without
                 # making the method async (which would break sync callers).
+            # 2. Increment THIS MODULE's generation to invalidate any in-flight task.
+            # PLAN-11 FIX: Per-module generation — only the opting-out module's
+            # tasks are invalidated. Other modules' tasks continue unaffected.
+            # PLAN-12 FIX: Increment AFTER cancel so that if the task runs one more
+            # iteration, the stale generation check at loop top catches it.
+            self._generations[module] = self._generations.get(module, 0) + 1
+            # 3. Remove from _intervals LAST — prevents new loop iterations.
+            self._intervals.pop(module, None)
         else:
             self._intervals[module] = interval
             # PLAN-6 FIX: Create task only when running and interval is set (opt-in).
@@ -211,7 +215,9 @@ class TimerScheduler:
         while self._running and module in self._intervals:
             if self._generations.get(module, 0) != generation:
                 break  # Stale generation for this module — new interval set, task invalidated
-            interval = self._intervals[module]
+            interval = self._intervals.get(module)
+            if interval is None:
+                break  # Module was opted out concurrently (TOCTOU fix)
             await self._do_tick(module, interval)
 
     async def _do_tick(
@@ -697,8 +703,9 @@ class Scheduler:
     ) -> None:
         self.timer_scheduler.set_interval(module, interval_seconds)
         # PLAN-6 FIX: Drain pending TIMER events when opting out. Ordering:
-        # TimerScheduler.set_interval removes from _intervals and cancels task FIRST,
-        # then this drain catches any stragglers. Cross-reference: TimerScheduler.set_interval.
+        # TimerScheduler.set_interval: 1) cancels task, 2) increments per-module generation,
+        # 3) removes from _intervals. Then this drain catches any stragglers.
+        # Cross-reference: TimerScheduler.set_interval.
         if interval_seconds is None:
             module.drain_event_queue(EventType.TIMER)
 
