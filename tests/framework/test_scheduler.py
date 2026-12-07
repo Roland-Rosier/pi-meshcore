@@ -1218,6 +1218,55 @@ class TestTimerSchedulerPerModuleGeneration:
         await sched.stop()
 
     @pytest.mark.asyncio
+    async def test_no_stray_timer_event_after_opt_out(self) -> None:
+        """Verify _do_tick does not post a TIMER event when the module's generation is stale.
+
+        Regression test for Plan-12 regression (code_review-12.1 finding 16):
+        - Timer task captures generation G at _timer_task loop top
+        - Concurrent set_interval(None) cancels the task and bumps generation to G+1
+        - If the cancelled task runs one more _do_tick, the generation guard inside
+          _do_tick (moved from the loop top) must catch the stale generation and
+          return early without posting a stray TIMER event after opt-out.
+        """
+        sched = TimerScheduler()
+        await sched.start()
+
+        module = MagicMock()
+        event_queue = asyncio.Queue()
+        module.event_queue = event_queue
+
+        sched.register_module(module, interval=0.01)
+        sched.set_interval(module, 0.01)
+
+        # Opt out without re-opt-in: this bumps the module's generation so any
+        # in-flight task captured the now-stale generation.
+        sched.set_interval(module, None)
+        stale_generation: int = sched._generations.get(module, 0) - 1
+
+        # Exercise the generation guard directly: _do_tick with the stale
+        # generation must NOT post a TIMER event.
+        await sched._do_tick(module, 0.01, stale_generation)
+
+        timer_events: list[object] = []
+        while not event_queue.empty():
+            event = event_queue.get_nowait()
+            if event.event_type == EventType.TIMER:
+                timer_events.append(event)
+
+        assert len(timer_events) == 0, f"Expected 0 stray TIMER events for stale generation, got {len(timer_events)}"
+
+        # Sanity: with the current (non-stale) generation, _do_tick DOES post.
+        await sched._do_tick(module, 0.01, sched._generations.get(module, 0))
+        posted = False
+        while not event_queue.empty():
+            event = event_queue.get_nowait()
+            if event.event_type == EventType.TIMER:
+                posted = True
+        assert posted is True
+
+        await sched.stop()
+
+    @pytest.mark.asyncio
     async def test_stop_reverse_order(self) -> None:
         sched = Scheduler()
         order: list[str] = []

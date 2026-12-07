@@ -218,10 +218,13 @@ class TimerScheduler:
             interval = self._intervals.get(module)
             if interval is None:
                 break  # Module was opted out concurrently (TOCTOU fix)
-            await self._do_tick(module, interval)
+            # PLAN-13 FIX (code_review-12.1 finding 16): Pass generation to _do_tick so it can
+            # check for stale generation before posting TIMER event. Prevents stray event when
+            # set_interval(None) runs during the await (race window closes).
+            await self._do_tick(module, interval, generation)
 
     async def _do_tick(
-        self, module: Rfm9xSx127xModule, interval: float
+        self, module: Rfm9xSx127xModule, interval: float, generation: int
     ) -> None:
         """Execute one timer tick with exponential backoff on failure.
 
@@ -229,6 +232,13 @@ class TimerScheduler:
         intervals (Phase 25 backoff pattern). See
         docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
         """
+        # PLAN-13 FIX (code_review-12.1 finding 16): Check generation BEFORE
+        # posting TIMER event. If set_interval(None) ran during the await in
+        # _timer_task, the generation will be stale and we must not post.
+        # This closes the race window where a stray TIMER could be posted
+        # after opt-out, making the "no stray TIMER event" guarantee actually hold.
+        if self._generations.get(module, 0) != generation:
+            return
         try:
             await module.event_queue.put(
                 ModuleEvent(EventType.TIMER, TimerEvent(interval))
