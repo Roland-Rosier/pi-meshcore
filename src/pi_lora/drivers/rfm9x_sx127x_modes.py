@@ -31,7 +31,7 @@ from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any, cast
 
 from .rfm9x_sx127x_blackboard import VerificationState
-from ..framework.scheduler import SchedulerRegistration
+from ..framework.protocols import SchedulerRegistration
 
 if TYPE_CHECKING:
     from .rfm9x_sx127x_blackboard import Blackboard
@@ -65,6 +65,10 @@ _SCHEDULER_REGISTRATION_KEY: str = "_scheduler_registration"
 # Defined here (needed by rfm9x_sx127x_module.py Step 2 import) but used by
 # ResetState.on_entry() (Step 3). Cross-reference: framework/events.py, module.py.
 _INIT_DONE_NOTIFIER_KEY: str = "_init_done_notifier"
+# PLAN-14 FIX (code_review-12.1 finding 5): Centralize magic string for the
+# pending_verification_read blackboard key to prevent silent typos.
+# Mirrors _SCHEDULER_REGISTRATION_KEY and _INIT_DONE_NOTIFIER_KEY pattern.
+_PENDING_VERIFICATION_READ_KEY: str = "pending_verification_read"
 
 logger = logging.getLogger(__name__)
 
@@ -772,6 +776,13 @@ class LoraSleepState(Rfm9xSx127xMode):
 
 class FskOokStandbyState(Rfm9xSx127xMode):
     """FSK/OOK Standby mode (0x01)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_STANDBY
@@ -796,13 +807,15 @@ class FskOokStandbyState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -822,6 +835,13 @@ class FskOokStandbyState(Rfm9xSx127xMode):
 
 class LoraStandbyState(Rfm9xSx127xMode):
     """LoRa Standby mode (0x09)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_STANDBY
@@ -846,13 +866,15 @@ class LoraStandbyState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -872,6 +894,13 @@ class LoraStandbyState(Rfm9xSx127xMode):
 
 class FskOokFstxState(Rfm9xSx127xMode):
     """FSK/OOK FSTX mode (0x02)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_FSTX
@@ -896,13 +925,15 @@ class FskOokFstxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -922,6 +953,13 @@ class FskOokFstxState(Rfm9xSx127xMode):
 
 class LoraFstxState(Rfm9xSx127xMode):
     """LoRa FSTX mode (0x0A)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_FSTX
@@ -946,13 +984,15 @@ class LoraFstxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -972,6 +1012,13 @@ class LoraFstxState(Rfm9xSx127xMode):
 
 class FskOokFsrxState(Rfm9xSx127xMode):
     """FSK/OOK FSRX mode (0x04)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_FSRX
@@ -996,13 +1043,15 @@ class FskOokFsrxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1022,6 +1071,13 @@ class FskOokFsrxState(Rfm9xSx127xMode):
 
 class LoraFsrxState(Rfm9xSx127xMode):
     """LoRa FSRX mode (0x0C)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_FSRX
@@ -1046,13 +1102,15 @@ class LoraFsrxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1072,6 +1130,13 @@ class LoraFsrxState(Rfm9xSx127xMode):
 
 class FskOokTxState(Rfm9xSx127xMode):
     """FSK/OOK TX mode (0x03)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_TX
@@ -1096,13 +1161,15 @@ class FskOokTxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1122,6 +1189,13 @@ class FskOokTxState(Rfm9xSx127xMode):
 
 class LoraTxState(Rfm9xSx127xMode):
     """LoRa TX mode (0x0B)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_TX
@@ -1146,13 +1220,15 @@ class LoraTxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1172,6 +1248,13 @@ class LoraTxState(Rfm9xSx127xMode):
 
 class FskOokRxState(Rfm9xSx127xMode):
     """FSK/OOK RX mode (0x05)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.FSK_OOK_RX
@@ -1196,13 +1279,15 @@ class FskOokRxState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1222,6 +1307,13 @@ class FskOokRxState(Rfm9xSx127xMode):
 
 class LoraRxContinuousState(Rfm9xSx127xMode):
     """LoRa RX continuous mode (0x0D)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_RXCONTINUOUS
@@ -1246,13 +1338,15 @@ class LoraRxContinuousState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1272,6 +1366,13 @@ class LoraRxContinuousState(Rfm9xSx127xMode):
 
 class LoraRxSingleState(Rfm9xSx127xMode):
     """LoRa RX single mode (0x0E)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_RXSINGLE
@@ -1296,13 +1397,15 @@ class LoraRxSingleState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None
@@ -1322,6 +1425,13 @@ class LoraRxSingleState(Rfm9xSx127xMode):
 
 class LoraCadState(Rfm9xSx127xMode):
     """LoRa CAD mode (0x0F)."""
+# PLAN-14 NOTE: This class intentionally duplicates the standard operational
+# state boilerplate (on_entry/on_exit/on_jiffy/on_idle/on_interrupt) as a
+# placeholder for future state-specific behavior. The only current differences
+# are INTERVAL (1.0s for standby, 0.1s for active states) and IDLE_ENABLED
+# (True for standby/RX, False for TX/FSTX/FSRX/CAD). If state-specific logic
+# is needed, refactor to OperationalStateBase with INTERVAL/IDLE_ENABLED
+# class attributes. See code_review-12.1 finding 7.
 
     class _Constants(Enum):
         STATE_BITS = StateBits.LORA_CAD
@@ -1346,13 +1456,15 @@ class LoraCadState(Rfm9xSx127xMode):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
-        # PLAN-5 FIX (Issue 4): TIMER handler — periodic frequency verification.
-        # PLAN-7 FIX (Issue 5): Check for VERIFICATION_PENDING instead of None.
-        # Blackboard is initialized with VERIFICATION_IDLE, so 'pending is None'
-        # was never true. This dead code is fixed to check the correct state.
-        # Defensive None check added in case key is deleted or set to None.
-        # Full verification logic tracked in KNOWN_DEFECTs.md as HIGH severity.
-        pending = blackboard.get("pending_verification_read")
+        # TODO (PLAN-14): Implement frequency verification logic.
+        # Intended flow:
+        # 1. On first TIMER (VERIFICATION_IDLE): Read frequency registers via SPI,
+        #    set pending_verification_read = VERIFICATION_PENDING
+        # 2. On subsequent TIMER (VERIFICATION_PENDING): Read back frequency,
+        #    verify matches expected, set to VERIFICATION_COMPLETE or VERIFICATION_FAILED
+        # 3. Handle retry logic via VERIFICATION_FAILED_TRY_1..4 states
+        # Tracked in KNOWN_DEFECTS.md as HIGH severity (code_review-12.1 finding 4).
+        pending = blackboard.get(_PENDING_VERIFICATION_READ_KEY)  # PLAN-14 FIX (code_review-12.1 finding 5): use _PENDING_VERIFICATION_READ_KEY constant.
         if pending is None or pending != VerificationState.VERIFICATION_PENDING:
             return None
         return None

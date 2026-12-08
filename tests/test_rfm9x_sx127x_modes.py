@@ -601,7 +601,7 @@ class TestOperationalStateOptIn:
     """Fix #6 opt-in event dispatch: operational states enable timer/idle and implement handlers."""
 
     def test_lora_standby_enables_timer_and_idle(self) -> None:
-        from pi_lora.framework.scheduler import SchedulerRegistration
+        from pi_lora.framework.protocols import SchedulerRegistration
         state = LoraStandbyState()
         module = _make_module()
         bb = module._blackboard
@@ -619,7 +619,7 @@ class TestOperationalStateOptIn:
     # PLAN-6 FIX
     def test_lora_standby_drain_on_exit(self) -> None:
         """Verify on_exit disables timer/idle (drain tested via scheduler integration)."""
-        from pi_lora.framework.scheduler import SchedulerRegistration
+        from pi_lora.framework.protocols import SchedulerRegistration
         state = LoraStandbyState()
         module = _make_module()
         bb = module._blackboard

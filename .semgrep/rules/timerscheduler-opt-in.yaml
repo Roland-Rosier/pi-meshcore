@@ -1,3 +1,4 @@
+# PLAN-14 FIX (code_review-12.1 finding 14): metavariable kept uppercase ($MODULE) — semgrep metavariables are case-sensitive and MUST be uppercase (lowercase $module triggers PatternParseError). Pattern intentionally matches the unguarded buggy form so compliant guarded code finds 0 issues.
 rules:
   - id: timerscheduler-opt-in
     pattern: |

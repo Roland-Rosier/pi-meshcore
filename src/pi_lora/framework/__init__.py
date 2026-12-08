@@ -32,11 +32,11 @@ from .exceptions import (
     ConfigQueryError,
     DeviceAttachmentNotFoundError,
 )
+from .protocols import SchedulerRegistration
 from .scheduler import (
     IdlePacer,
     InterruptBridge,
     Scheduler,
-    SchedulerRegistration,
     TimerScheduler,
 )
 

@@ -498,15 +498,15 @@ class TestEventQueueDrain:
         module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
         module.event_queue.put_nowait(ModuleEvent(event_type=EventType.COMMAND))
 
-        drained = module.drain_event_queue(EventType.TIMER)
+        drained = module._drain_event_queue(EventType.TIMER)
 
         assert len(drained) == 2
         assert all(ev.event_type == EventType.TIMER for ev in drained)
 
-        remaining = module.drain_event_queue(EventType.COMMAND)
+        remaining = module._drain_event_queue(EventType.COMMAND)
         assert len(remaining) == 1
 
-        remaining_idle = module.drain_event_queue(EventType.IDLE)
+        remaining_idle = module._drain_event_queue(EventType.IDLE)
         assert len(remaining_idle) == 1
         assert module.get_event_queue_size() == 0
 
@@ -515,28 +515,60 @@ class TestEventQueueDrain:
         module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
         module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
 
-        drained = module.drain_event_queue(EventType.IDLE)
+        drained = module._drain_event_queue(EventType.IDLE)
 
         assert len(drained) == 2
         assert all(ev.event_type == EventType.IDLE for ev in drained)
 
-        drained_timer = module.drain_event_queue(EventType.TIMER)
+        drained_timer = module._drain_event_queue(EventType.TIMER)
         assert len(drained_timer) == 1
         assert drained_timer[0].event_type == EventType.TIMER
         assert module.get_event_queue_size() == 0
 
     def test_drain_empty_queue(self, module: Any) -> None:
-        drained = module.drain_event_queue(EventType.TIMER)
+        drained = module._drain_event_queue(EventType.TIMER)
         assert drained == []
         assert module.get_event_queue_size() == 0
 
     def test_drain_no_matching_events(self, module: Any) -> None:
         module.event_queue.put_nowait(ModuleEvent(event_type=EventType.COMMAND))
 
-        drained = module.drain_event_queue(EventType.TIMER)
+        drained = module._drain_event_queue(EventType.TIMER)
 
         assert drained == []
         assert module.get_event_queue_size() == 1
+
+    @pytest.mark.asyncio
+    async def test_drain_event_queue_from_event_loop_thread_works(
+        self, module: Any
+    ) -> None:
+        # When the running coroutine IS the event loop task, the drain works.
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
+        module.event_loop_task = asyncio.current_task()
+        assert module.event_loop_task is not None
+        drained = module._drain_event_queue(EventType.TIMER)
+        assert len(drained) == 1
+        assert drained[0].event_type == EventType.TIMER
+        assert module.get_event_queue_size() == 1
+
+    def test_drain_event_queue_sync_context_raises(
+        self, module: Any
+    ) -> None:
+        # Simulate an active running loop by stashing a real loop-task reference,
+        # then drop out of the async context (asyncio.run completes the stunt).
+        async def _stunt() -> None:
+            module.event_loop_task = asyncio.current_task()
+
+        asyncio.run(_stunt())
+        assert module.event_loop_task is not None
+        # Back in sync context: asyncio.current_task() is None, so the guard fires
+        # because a loop task exists and the caller is not on its thread.
+        with pytest.raises(
+            RuntimeError,
+            match="_drain_event_queue called from outside event loop thread",
+        ):
+            module._drain_event_queue(EventType.TIMER)
 
 
 class TestSchedulerOptInDrain:
@@ -544,7 +576,7 @@ class TestSchedulerOptInDrain:
 
     @staticmethod
     def _count_in_queue(module: Any, event_type: EventType) -> int:
-        drained = module.drain_event_queue(event_type)
+        drained = module._drain_event_queue(event_type)
         for ev in drained:
             module.event_queue.put_nowait(ev)
         return len(drained)

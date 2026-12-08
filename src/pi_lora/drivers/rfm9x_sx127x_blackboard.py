@@ -26,7 +26,22 @@ T = TypeVar("T")
 
 
 class VerificationState(Enum):
-    """Verification states for pending_verification_read tracking."""
+    """Verification states for pending_verification_read tracking.
+
+    Used in production code:
+      - VERIFICATION_IDLE: set once at blackboard init (module __init__).
+      - VERIFICATION_PENDING: checked in the 12 operational state on_jiffy methods.
+
+    Reserved (defined for future implementation, currently dead/unreferenced in src/):
+      - VERIFICATION_FAILED_TRY_1 .. VERIFICATION_FAILED_TRY_4: retry logic.
+      - VERIFICATION_FAILED: terminal failure state.
+      - VERIFICATION_COMPLETE: terminal success state.
+
+    TODO (PLAN-14): frequency verification logic not yet implemented; the on_jiffy
+    check against VERIFICATION_PENDING is currently always-false because the
+    blackboard initializes VERIFICATION_IDLE. Tracked in KNOWN_DEFECTS.md as HIGH
+    severity (code_review-12.1 finding 4). No enum member or code logic changed.
+    """
 
     VERIFICATION_IDLE = "verification_idle"
     VERIFICATION_PENDING = "verification_pending"

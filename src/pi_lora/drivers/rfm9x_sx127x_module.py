@@ -33,6 +33,8 @@ from .rfm9x_sx127x_blackboard import Blackboard, VerificationState
 from .rfm9x_sx127x_handler import FrequencyCalculationConfig, Rfm9xSx127xHandler
 from .rfm9x_sx127x_modes import (  # PLAN-9 FIX (Issue 1): DRY blackboard key for INIT_DONE notifier; defined once in rfm9x_sx127x_modes.py
     _INIT_DONE_NOTIFIER_KEY,
+    # PLAN-14 FIX (code_review-12.1 finding 5): reuse the centralized pending_verification_read key.
+    _PENDING_VERIFICATION_READ_KEY,
     Rfm9xSx127xMode,
     StateBitsMapping,
 )
@@ -57,7 +59,7 @@ from ..framework.events import (
 from ..types import LoraMode, ModeBits, StateBits
 
 if TYPE_CHECKING:
-    from ..framework.scheduler import SchedulerRegistration
+        from ..framework.protocols import SchedulerRegistration
 
 logger = logging.getLogger(__name__)
 
@@ -98,36 +100,46 @@ class Rfm9xSx127xModule:
         self.ce_number: int = radio_config.ce_number
         self._spi_factory: SpiBusFactory | None = spi_factory
         self.spi_bus: SpiBus | None = None
-        # PLAN-1 FIX (Issue 1): Reorder so state_instances cache is built before the
-        # initial state entry hook runs. set_current_state() reads state_instances to
-        # resolve the mode class, so it must run AFTER _create_instances(). Root cause:
-        # the prior ordering set current_state_instance via a fresh _create_state_instance
-        # without firing on_entry(), leaving the initial state's entry hook un-invoked.
-        # Cross-reference: set_current_state() fires on_entry()/on_exit(); no concurrency
-        # in __init__, so no stale-read race is introduced here.
+        # PLAN-14 FIX (code_review-12.1 finding 10): Load-bearing initialization
+        # order delegated to _initialize() below to prevent accidental reordering.
+        self._initialize(state)
+
+        self.event_loop_task: asyncio.Task[None] | None = None
+        self._stop_mode: StopMode = StopMode.DRAIN
+        self._paused: bool = False
+        self._event_buffer: dict[EventType, deque[ModuleEvent[Any]]] = defaultdict(
+             lambda: deque(maxlen=1000)
+         )
+        self._event_waiters: dict[EventType, list[_EventWaiter]] = defaultdict(list)
+
+    def _initialize(self, state: StateBits) -> None:
+        """Initialize module state in load-bearing order.
+
+        ORDER IS CRITICAL — DO NOT ReORDER:
+        1. state_instances must exist first (set_current_state reads it)
+        2. _blackboard must exist before set_current_state
+           (UnknownState.on_entry uses it for pending_verification_read)
+        3. event_queue must exist before set_current_state
+           (request_reset_transition uses put_nowait)
+        4. current_state_instance = None must be set before set_current_state
+           (guard reads it in is_in_state)
+        5. set_current_state() called LAST — fires UnknownState.on_entry
+           which calls request_reset_transition() → put_nowait()
+
+        PLAN-14 FIX (code_review-12.1 finding 10): Encapsulate load-bearing
+        order in dedicated method to prevent accidental reordering.
+        Cross-reference: PLAN-4 FIX (Item 6), code_review-3.1.json finding 6.
+        """
+        # 1. State instances (created first)
         self.state_instances: dict[type[Rfm9xSx127xMode], Rfm9xSx127xMode] = (
             self._create_instances()
         )
 
-        # PLAN-3 FIX (Issue 4): Blackboard created before set_current_state() so
-        # UnknownState.on_entry() can receive it during the initial on_entry call.
-        # Ordering constraint is load-bearing: the blackboard must exist before
-        # set_current_state() fires UnknownState.on_entry(), which calls
-        # request_reset_transition() → put_nowait(). Root cause: state instances
-        # previously had no access to shared mutable module state. Cross-reference:
-        # rfm9x_sx127x_blackboard.py, rfm9x_sx127x_modes.py UnknownState.on_entry().
+        # 2. Blackboard (before set_current_state)
         self._blackboard: Blackboard = Blackboard()
-        self._blackboard.set("pending_verification_read", VerificationState.VERIFICATION_IDLE)
+        self._blackboard.set(_PENDING_VERIFICATION_READ_KEY, VerificationState.VERIFICATION_IDLE)
 
-        # PLAN-9 FIX (Issue 1): Install INIT_DONE notifier lambda in blackboard for
-        # "friend" access. The reset completion signal was previously only observable
-        # via STATE_CHANGE to RESET_STATE, conflating state transition with
-        # initialization completion. This closure provides a dedicated event type
-        # (EventType.INIT_DONE) for consumers to wait on without parsing STATE_CHANGE.
-        # Ordering: runs after _blackboard exists and before set_current_state() so
-        # ResetState.on_entry() can retrieve it. Single-threaded __init__ -> no race.
-        # Cross-reference: framework/events.py InitDoneEvent, rfm9x_sx127x_modes.py
-        # _INIT_DONE_NOTIFIER_KEY.
+        # 3. INIT_DONE notifier (before set_current_state)
         def _notify_init_done(
             module: Rfm9xSx127xModule,
             final_state: StateBits,
@@ -147,40 +159,18 @@ class Rfm9xSx127xModule:
 
         self._blackboard.set(_INIT_DONE_NOTIFIER_KEY, _notify_init_done)
 
-        # Event loop infrastructure — created before set_current_state() so
-        # UnknownState.on_entry() → request_reset_transition() can put_nowait() the
-        # RESET_STATE event safely during __init__ (before the event loop runs).
-        # Root cause: event_queue was previously created AFTER set_current_state(),
-        # which would raise AttributeError if the initial state is UNKNOWN_STATE.
-        # Cross-reference: request_reset_transition() uses self.event_queue.put_nowait().
+        # 4. Event queue (before set_current_state)
         self.event_queue: asyncio.Queue[ModuleEvent[Any]] = asyncio.Queue()
-        # current_state_instance must exist before set_current_state() guards on it;
-        # the initial call has no prior state, so start from None. Root cause: the
-        # prior code set current_state_instance only inside _create_state_instance(),
-        # but set_current_state() reads self.current_state_instance in its guard,
-        # raising AttributeError on the first call. Cross-reference: set_current_state()
-        # (rfm9x_sx127x_module.py) assigns self.current_state_instance at the end.
+
+        # 5. Current state instance = None (before set_current_state)
         self.current_state_instance: Rfm9xSx127xMode | None = None
-        # PLAN-4 FIX (Item 6): Guard the load-bearing initialization ordering
-        # so accidental statement reordering is caught at runtime rather than
-        # surfacing as an AttributeError inside set_current_state().
-        # Order: state_instances -> _blackboard -> event_queue ->
-        # current_state_instance = None -> set_current_state().
-        # Cross-reference: KNOWN_DEFECTS.md §13.3, code_review-3.1.json finding 6.
-        # PLAN-8 FIX (§14.8): These assertions guard the load-bearing initialization
-        # order documented above. They are NOT redundant — they catch reordering
-        # errors that would otherwise manifest as obscure AttributeErrors later.
+
+        # Defense-in-depth: reordering would surface as AttributeError here
         assert self._blackboard is not None
         assert self.event_queue is not None
-        self.set_current_state(state)
 
-        self.event_loop_task: asyncio.Task[None] | None = None
-        self._stop_mode: StopMode = StopMode.DRAIN
-        self._paused: bool = False
-        self._event_buffer: dict[EventType, deque[ModuleEvent[Any]]] = defaultdict(
-             lambda: deque(maxlen=1000)
-         )
-        self._event_waiters: dict[EventType, list[_EventWaiter]] = defaultdict(list)
+        # 6. set_current_state() LAST
+        self.set_current_state(state)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -423,6 +413,18 @@ class Rfm9xSx127xModule:
                             await self.current_state_instance.on_interrupt(gpio_pin, self, self._blackboard)
                         else:
                             await self.current_state_instance.on_event(event, self, self._blackboard)
+                except NotImplementedError:
+                    # PLAN-14 FIX (code_review-12.1 finding 12): Explicitly handle
+                    # NotImplementedError from pseudo-states (ErrorState, ResetState,
+                    # UnknownState, etc.) that don't implement TIMER/IDLE/INTERRUPT handlers.
+                    # These should never be called due to opt-in semantics (Plan-5/7), but
+                    # the handlers exist as a safety net. Log at DEBUG to avoid ERROR spam.
+                    logger.debug(
+                        "State %s does not handle %s events (NotImplementedError)",
+                        type(self.current_state_instance).__name__,
+                        event.event_type,
+                    )
+                    continue
                 except Exception:
                     logger.exception(
                         "Event dispatch failed for event_type=%s; continuing loop",
@@ -506,7 +508,7 @@ class Rfm9xSx127xModule:
         buffer = self._event_buffer.get(event_type)
         return buffer[-1] if buffer else None
 
-    def drain_event_queue(self, event_type: EventType) -> list[ModuleEvent[Any]]:
+    def _drain_event_queue(self, event_type: EventType) -> list[ModuleEvent[Any]]:
         """Drain all events of the given type from the event queue.
 
         Returns the drained events. Remaining events are re-queued in order.
@@ -520,6 +522,24 @@ class Rfm9xSx127xModule:
         Returns:
             List of drained ModuleEvent instances.
         """
+        # PLAN-14 FIX (code_review-12.1 finding 9): Runtime thread-anchor guard.
+        # _drain_event_queue must run on the module's event loop thread. It fires
+        # only when a loop task is already running and the caller is not that
+        # task -- i.e. a genuine sync-context or cross-thread misuse while the
+        # loop is active. asyncio.current_task() raises RuntimeError with no
+        # running loop, so that case is caught and treated as "no loop" (no
+        # enforcement) to keep queue-exercising unit tests unbroken. Uses raise
+        # (not bare assert) so it survives python -O optimization.
+        loop_task: asyncio.Task[None] | None = self.event_loop_task
+        try:
+            current_task: asyncio.Task[None] | None = asyncio.current_task()
+        except RuntimeError:
+            current_task = None
+        if loop_task is not None and current_task is not loop_task:
+            raise RuntimeError(
+                "_drain_event_queue called from outside event loop thread"
+            )
+
         drained: list[ModuleEvent[Any]] = []
         remaining: list[ModuleEvent[Any]] = []
 
@@ -555,7 +575,7 @@ class Rfm9xSx127xModule:
             scheduler_registration: Object implementing SchedulerRegistration protocol
                 (TimerScheduler/IdlePacer/InterruptBridge composition via Scheduler class).
         """
-        from ..framework.scheduler import SchedulerRegistration
+        from ..framework.protocols import SchedulerRegistration
 
         # PLAN-5 FIX (Issue 2): isinstance check requires SchedulerRegistration to be
         # @runtime_checkable (Fix 1); a bare Protocol cannot be matched by isinstance().

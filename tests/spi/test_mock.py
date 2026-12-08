@@ -145,6 +145,23 @@ class TestFakeSpiBusKernelFactory:
             assert result == [0x81, 0xFF]
         assert bus._spidev is None
 
+    @pytest.mark.asyncio
+    async def test_retained_bus_after_context_raises(self) -> None:
+        from pi_lora.drivers.spi.bus import RealSpiBus
+        from tests.spi.mock import FakeSpiBusKernelFactory
+
+        bus: RealSpiBus | None = None
+        with FakeSpiBusKernelFactory().create_bus(bus=0, device=1) as held:
+            bus = held
+            # Inside context: patch active, xfer2 works.
+            result = await held.xfer2([0x01 | 0x80, 0xFF])
+            assert result == [0x81, 0xFF]
+        # After context: bus retained but patch removed and closed.
+        assert bus is not None
+        with pytest.raises(RuntimeError) as exc_info:
+            await bus.xfer2([0x01 | 0x80, 0xFF])
+        assert "spidev kernel patch is no longer active" in str(exc_info.value)
+
 
 class TestMockModuleImport:
     """Defensive coverage that ``tests.spi.mock`` imports without ``spidev``."""

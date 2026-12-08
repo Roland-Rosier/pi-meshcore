@@ -142,17 +142,27 @@ class Application:
             # CR-34.3-3 / Plan-35 FIX: restructure to 4-case handler matching
             # _cleanup_and_reraise_cancellation. Exception ⊂ BaseException,
             # so handler ordering is critical:
-            #   start(): CancelledError, Exception, ExceptionGroup, BaseException (4 explicit)
-            #   _cleanup_and_reraise_cancellation(): CancelledError, Exception, BaseException
-            #       (3 explicit — ExceptionGroup caught by BaseException in Python 3.11+)
-            # This handles all exception categories explicitly with documented rationale.
+            #   start(): CancelledError, ExceptionGroup, Exception, BaseException (4 explicit)
+            #   _cleanup_and_reraise_cancellation(): CancelledError, ExceptionGroup,
+            #       Exception, BaseException (4 explicit)
+            # ExceptionGroup must precede Exception: in Python 3.11+ ExceptionGroup is a
+            # BaseException that is NOT an Exception, so except Exception never matches it.
+            # Placing ExceptionGroup before Exception enforces the documented canonical order
+            # and is behavior-neutral (ExceptionGroup would fall through to BaseException
+            # regardless). The BaseException handler performs the identity-check
+            # (cleanup_exc is original_exc) for shutdown signals.
+            # PLAN-14 FIX (code_review-12.1 finding 4 / KNOWN_DEFECTs §1.3): canonical
+            # 4-case handler order CancelledError→ExceptionGroup→Exception→BaseException;
+            # ExceptionGroup must precede Exception (it is a BaseException, not an Exception,
+            # in 3.11+). Behavior-neutral reorder to enforce the documented contract.
             except asyncio.CancelledError as exc:
-                exc_to_raise = exc
-            except Exception as exc:
                 exc_to_raise = exc
             except ExceptionGroup as exc:
                 # ExceptionGroup is BaseException in Python 3.11+. Must catch before
-                # BaseException handler. Treat as regular exception for cleanup purposes.
+                # Exception (it is a BaseException, not an Exception, in 3.11+).
+                # PLAN-14 FIX: canonical order CancelledError→ExceptionGroup→Exception→BaseException.
+                exc_to_raise = exc
+            except Exception as exc:
                 exc_to_raise = exc
             except BaseException as exc:  # KeyboardInterrupt, SystemExit, GeneratorExit
                 # PLAN-26 FIX (Findings 645, 684): Catch BaseException (not just Exception)
@@ -362,19 +372,6 @@ class Application:
             # ExceptionGroup is impossible here (CancelledError is a BaseException
             # in Python 3.13); chaining preserves both facts without TypeError.
             raise original_exc from cleanup_cancelled
-        except Exception as cleanup_exc:
-            # C-1 FIX / PLAN-25 FIX (Issue 24.8): cleanup may raise an Exception (possibly an
-            # ExceptionGroup). When original_exc is present, chain it via __cause__ so BOTH
-            # the original failure and the cleanup error are preserved — the original becomes
-            # the primary raised exception and the cleanup error becomes __cause__. This holds
-            # whether original_exc is a shutdown signal (CancelledError, KeyboardInterrupt,
-            # SystemExit) or a regular Exception (e.g. RuntimeError from start_event_loop()),
-            # so neither fact is dropped.
-            # Cross-reference: test_application.py TestCancellationSemantics
-            # test_start_exception_chaining_preserves_cause.
-            if original_exc is not None:
-                raise original_exc from cleanup_exc
-            raise
         except ExceptionGroup as cleanup_exc:
             # FIX (Application Lifecycle, Plans 4-38; durable summary:
             # docs/plan_summaries/2026_10_08_hardening_spike.md). ExceptionGroup is a
@@ -387,6 +384,10 @@ class Application:
             # _cleanup_partial_start() propagate intact.
             # Cross-reference: durable summary Application Lifecycle (Plan-37).
             # Anti-regression: do NOT let ExceptionGroup fall through to `except BaseException`.
+            # PLAN-14 FIX (code_review-12.1 finding 4 / KNOWN_DEFECTs §1.3): canonical
+            # handler order CancelledError→ExceptionGroup→Exception→BaseException; ExceptionGroup
+            # must precede Exception (it is a BaseException, not an Exception, in 3.11+).
+            # Behavior-neutral reorder to enforce the documented contract.
             if original_exc is not None:
                 # Cannot chain ExceptionGroup as __cause__ of ExceptionGroup (TypeError).
                 # If original_exc is also ExceptionGroup, raise it verbatim to preserve
@@ -399,6 +400,20 @@ class Application:
             logger.warning(
                 "Cleanup raised ExceptionGroup: %r", cleanup_exc
             )
+            raise
+        except Exception as cleanup_exc:
+            # C-1 FIX / PLAN-25 FIX (Issue 24.8): cleanup may raise an Exception (possibly an
+            # ExceptionGroup). When original_exc is present, chain it via __cause__ so BOTH
+            # the original failure and the cleanup error are preserved — the original becomes
+            # the primary raised exception and the cleanup error becomes __cause__. This holds
+            # whether original_exc is a shutdown signal (CancelledError, KeyboardInterrupt,
+            # SystemExit) or a regular Exception (e.g. RuntimeError from start_event_loop()),
+            # so neither fact is dropped.
+            # Cross-reference: test_application.py TestCancellationSemantics
+            # test_start_exception_chaining_preserves_cause.
+            # PLAN-14 FIX: canonical order CancelledError→ExceptionGroup→Exception→BaseException.
+            if original_exc is not None:
+                raise original_exc from cleanup_exc
             raise
         except BaseException as cleanup_exc:  # KeyboardInterrupt, SystemExit, GeneratorExit
             # CR-3 FIX (Findings 610-617, CR-3.7): Missing `except BaseException` handler.

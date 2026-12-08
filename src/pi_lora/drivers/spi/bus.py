@@ -311,6 +311,14 @@ class RealSpiBus:
         Returns:
             List of received byte values.
         """
+        # PLAN-14 FIX (code_review-12.1 finding 3 / KNOWN_DEFECTs §1.8): For
+        # factory-owned buses (yielded by FakeSpiBusKernelFactory.create_bus()),
+        # verify the spidev kernel patch is still active on every xfer2() call.
+        # After the 'with' block exits the bus is closed and the patch removed,
+        # so a retained bus reference would otherwise silently use a nulled
+        # _spidev. The guard raises a clear RuntimeError first, before the generic
+        # "SPI bus not opened" check.
+        self._verify_patch_active()
         if self._spidev is None:
             raise RuntimeError("SPI bus not opened")
 

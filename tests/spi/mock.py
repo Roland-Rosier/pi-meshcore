@@ -256,6 +256,12 @@ class FakeSpiBusKernelFactory:
         Yields:
             An opened ``RealSpiBus`` whose ``_spidev`` is the fake kernel while
             the ``spidev`` patch is active.
+
+        .. warning:: The yielded bus is ONLY valid within the ``with`` block. The
+            ``spidev`` kernel patch and the bus are closed in ``finally`` after the
+            ``yield``. Using the bus after the block exits raises ``RuntimeError``
+            (the ``_spidev`` is nulled and the patch is removed). Do not retain the
+            bus reference beyond the context manager.
         """
         from pi_lora.drivers.spi.bus import RealSpiBus
         from tests.fakes import create_fake_spi_dev, spidev_kernel_patch

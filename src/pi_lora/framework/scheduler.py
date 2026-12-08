@@ -26,29 +26,12 @@ import logging
 import queue
 import threading
 import time
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
 
 from .events import EventType, InterruptEvent, ModuleEvent, TimerEvent
-
-
-# PLAN-5 FIX (Issue 1): @runtime_checkable marks SchedulerRegistration so the
-# runtime isinstance() check in set_scheduler_registration() (Fix 2) succeeds.
-# A bare Protocol cannot be matched by isinstance() at runtime; the decorator
-# enables duck-type structural verification against concrete Scheduler objects.
-@runtime_checkable
-class SchedulerRegistration(Protocol):
-    """Sync-compatible protocol for state registration in on_entry/on_exit."""
-
-    def set_timer_interval(
-        self, module: Rfm9xSx127xModule, interval_seconds: float | None
-    ) -> None: ...
-
-    def set_idle_enabled(self, module: Rfm9xSx127xModule, enabled: bool) -> None: ...
-
-    def get_timer_interval(self, module: Rfm9xSx127xModule) -> float | None: ...
 
 
 class TimerScheduler:
@@ -343,6 +326,12 @@ class IdlePacer:
                     logging.getLogger(__name__).warning(
                         f"IdlePacer queue full for module {module_id}, backoff={delay}s"
                     )
+            # PLAN-14 NOTE (KNOWN_DEFECTs §3.11): Timer drift is a known limitation.
+            # The idle task sleeps min_interval then iterates all modules sequentially.
+            # With many modules or slow queue.put(), actual interval exceeds min_interval
+            # and drift accumulates. This is acceptable for current use cases (LoRa
+            # idle rates are low, <100 Hz). If precise pacing becomes required, implement
+            # elapsed-time compensation: sleep max(0, min_interval - elapsed).
             await asyncio.sleep(self._min_interval)  # Base idle interval
 
 
@@ -717,7 +706,7 @@ class Scheduler:
         # 3) removes from _intervals. Then this drain catches any stragglers.
         # Cross-reference: TimerScheduler.set_interval.
         if interval_seconds is None:
-            module.drain_event_queue(EventType.TIMER)
+            module._drain_event_queue(EventType.TIMER)
 
     def set_idle_enabled(self, module: Rfm9xSx127xModule, enabled: bool) -> None:
         self.idle_pacer.set_idle_enabled(module, enabled)
@@ -725,7 +714,7 @@ class Scheduler:
         # IdlePacer.set_idle_enabled removes module from _idle_enabled_modules first,
         # then this drain catches any already-queued events. Cross-reference: IdlePacer.set_idle_enabled.
         if not enabled:
-            module.drain_event_queue(EventType.IDLE)
+            module._drain_event_queue(EventType.IDLE)
 
     def get_timer_interval(self, module: Rfm9xSx127xModule) -> float | None:
         return self.timer_scheduler.get_interval(module)

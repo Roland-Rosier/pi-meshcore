@@ -430,7 +430,7 @@ def test_drain_event_queue_timer_idle_state_change() -> None:
         ModuleEvent(event_type=EventType.TIMER, payload=TimerEvent(interval_seconds=2.0))
     )
 
-    drained_timer = module.drain_event_queue(EventType.TIMER)
+    drained_timer = module._drain_event_queue(EventType.TIMER)
     assert len(drained_timer) == 2
     assert all(ev.event_type == EventType.TIMER for ev in drained_timer)
     assert drained_timer[0].payload.interval_seconds == 1.0
@@ -443,8 +443,8 @@ def test_drain_event_queue_timer_idle_state_change() -> None:
     assert module.event_queue.qsize() == 0
 
     # Draining an empty type returns [].
-    assert module.drain_event_queue(EventType.TIMER) == []
-    assert module.drain_event_queue(EventType.IDLE) == []
+    assert module._drain_event_queue(EventType.TIMER) == []
+    assert module._drain_event_queue(EventType.IDLE) == []
 
 
 @pytest.mark.asyncio
