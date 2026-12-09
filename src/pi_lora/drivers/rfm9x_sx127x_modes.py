@@ -30,6 +30,15 @@ from collections.abc import Callable
 from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any, cast
 
+# PLAN-15 FIX (Issue B): centralized blackboard keys in blackboard_keys.py for DRY compliance.
+# These three constants are now imported (not redefined) from blackboard_keys.py to
+# enforce single source of truth across the driver layer. Cross-reference:
+# blackboard_keys.py, rfm9x_sx127x_module.py. Behavior-neutral (pure DRY consolidation).
+from .blackboard_keys import (
+    _INIT_DONE_NOTIFIER_KEY,
+    _PENDING_VERIFICATION_READ_KEY,
+    _SCHEDULER_REGISTRATION_KEY,
+)
 from .rfm9x_sx127x_blackboard import VerificationState
 from ..framework.protocols import SchedulerRegistration
 
@@ -49,26 +58,6 @@ if TYPE_CHECKING:
     # False at runtime).
 
 from ..types import LoraMode, MetaModeBits, ModeBits, StateBits
-
-# PLAN-8 FIX (Issue §14.12): SchedulerRegistration blackboard key contract.
-# Root cause: framework/scheduler.py defines SchedulerRegistration as a
-# @runtime_checkable type, and every state class reads it via the Blackboard key
-# "_scheduler_registration" (12+ call sites in this file). A bare string literal
-# at each site could silently diverge if any typo drifted the key away from the
-# single source of truth, causing lookups to return None and silently disabling
-# scheduler opt-in/opt-out. Centralizing the literal here enforces DRY so the
-# contract cannot drift. Cross-reference: framework/scheduler.py,
-# rfm9x_sx127x_blackboard.py. Behavior-neutral (pure DRY consolidation).
-_SCHEDULER_REGISTRATION_KEY: str = "_scheduler_registration"
-# PLAN-9 FIX (Issue 1): Blackboard key for INIT_DONE notifier lambda. Centralized to prevent
-# typos and enforce single source of truth (DRY), mirroring _SCHEDULER_REGISTRATION_KEY.
-# Defined here (needed by rfm9x_sx127x_module.py Step 2 import) but used by
-# ResetState.on_entry() (Step 3). Cross-reference: framework/events.py, module.py.
-_INIT_DONE_NOTIFIER_KEY: str = "_init_done_notifier"
-# PLAN-14 FIX (code_review-12.1 finding 5): Centralize magic string for the
-# pending_verification_read blackboard key to prevent silent typos.
-# Mirrors _SCHEDULER_REGISTRATION_KEY and _INIT_DONE_NOTIFIER_KEY pattern.
-_PENDING_VERIFICATION_READ_KEY: str = "pending_verification_read"
 
 logger = logging.getLogger(__name__)
 
@@ -477,7 +466,7 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
 
         NOTE: super().on_entry() is called FIRST in this base implementation.
         Operational subclasses call super().on_entry() FIRST, then opt-in to the
-        scheduler via blackboard.get("_scheduler_registration") -> set_timer_interval()
+        scheduler via blackboard.get(_SCHEDULER_REGISTRATION_KEY) -> set_timer_interval()
         /set_idle_enabled(). This order ensures base logging happens before
         state-specific setup.
 
@@ -501,7 +490,7 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
 
         NOTE: super().on_exit() is called LAST in operational subclasses.
         Operational subclasses perform scheduler opt-out FIRST (via
-        blackboard.get("_scheduler_registration") -> set_timer_interval(None)/
+        blackboard.get(_SCHEDULER_REGISTRATION_KEY) -> set_timer_interval(None)/
         set_idle_enabled(False)), then call super().on_exit(). This intentional
         order difference ensures scheduler cleanup happens before base logging,
         preventing stray timer/idle events during transition.

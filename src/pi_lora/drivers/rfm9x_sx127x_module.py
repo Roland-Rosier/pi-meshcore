@@ -23,20 +23,27 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+# PLAN-15 FIX (Issue B): centralized blackboard keys in blackboard_keys.py for DRY compliance.
+# All three keys are imported here (not from rfm9x_sx127x_modes) to enforce single
+# source of truth across the driver layer. Cross-reference: blackboard_keys.py,
+# rfm9x_sx127x_modes.py. Behavior-neutral (pure DRY consolidation).
+from .blackboard_keys import (
+        _INIT_DONE_NOTIFIER_KEY,
+        _PENDING_VERIFICATION_READ_KEY,
+        _SCHEDULER_REGISTRATION_KEY,
+)
 from .rfm9x_sx127x_blackboard import Blackboard, VerificationState
 from .rfm9x_sx127x_handler import FrequencyCalculationConfig, Rfm9xSx127xHandler
-from .rfm9x_sx127x_modes import (  # PLAN-9 FIX (Issue 1): DRY blackboard key for INIT_DONE notifier; defined once in rfm9x_sx127x_modes.py
-    _INIT_DONE_NOTIFIER_KEY,
-    # PLAN-14 FIX (code_review-12.1 finding 5): reuse the centralized pending_verification_read key.
-    _PENDING_VERIFICATION_READ_KEY,
-    Rfm9xSx127xMode,
-    StateBitsMapping,
+from .rfm9x_sx127x_modes import (
+        Rfm9xSx127xMode,
+        StateBitsMapping,
 )
 from .rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from .spi.bus import SpiBus, SpiBusError
@@ -48,17 +55,25 @@ from .spi.factory import SpiBusFactory
 # reachable via is_state_change_event() TypeGuard, not directly imported.
 # Cross-reference: framework/events.py StateChangeEvent, types.py StateBits.RESET_STATE
 from ..framework.events import (
-    EventType,
-    InitDoneEvent,
-    InterruptEvent,
-    ModuleEvent,
-    StateChangeEvent,
-    StopMode,
-    is_state_change_event,
+        EventType,
+        InitDoneEvent,
+        InterruptEvent,
+        ModuleEvent,
+        StateChangeEvent,
+        StopMode,
+        is_state_change_event,
 )
 from ..types import LoraMode, ModeBits, StateBits
 
 if TYPE_CHECKING:
+    # PLAN-15 FIX (Issue B): retain the forward-quoted SchedulerRegistration import.
+    # rfm9x_sx127x_module.py uses `from __future__ import annotations`, so the
+    # set_scheduler_registration()/get_scheduler_registration() annotations reference
+    # SchedulerRegistration as a string; mypy --strict must resolve this name or it
+    # emits F821 (undefined name). A runtime function-local import (used by the
+    # isinstance check) does NOT satisfy mypy's module-level annotation resolution, so
+    # the TYPE_CHECKING import is required here. Behavior-neutral
+    # (TYPE_CHECKING is False at runtime). Cross-reference: framework/protocols.py.
         from ..framework.protocols import SchedulerRegistration
 
 logger = logging.getLogger(__name__)
@@ -98,6 +113,8 @@ class Rfm9xSx127xModule:
         self.radio_config: RadioInstanceConfig = radio_config
         self.spi_device_id: int = radio_config.spi_device_id
         self.ce_number: int = radio_config.ce_number
+        # PLAN-15 FIX (Issue A): Track event loop thread ID for cross-thread guard in _drain_event_queue
+        self._event_loop_thread_id: int | None = None
         self._spi_factory: SpiBusFactory | None = spi_factory
         self.spi_bus: SpiBus | None = None
         # PLAN-14 FIX (code_review-12.1 finding 10): Load-bearing initialization
@@ -335,6 +352,8 @@ class Rfm9xSx127xModule:
         self._paused = False
         if self.event_loop_task is None or self.event_loop_task.done():
             self.event_loop_task = asyncio.create_task(self._event_loop())
+            # PLAN-15 FIX (Issue A): Capture thread ID when event loop starts
+            self._event_loop_thread_id = threading.get_ident()
         # If paused, just resume; queue kept and accepting new events
 
     async def stop_event_loop(self, mode: StopMode = StopMode.DRAIN) -> None:
@@ -367,6 +386,8 @@ class Rfm9xSx127xModule:
                         break
                 with suppress(asyncio.CancelledError):
                     await self.event_loop_task
+        # PLAN-15 FIX (Issue A): Clear thread ID on stop for proper reinitialization
+        self._event_loop_thread_id = None
 
     async def _event_loop(self) -> None:
         try:
@@ -522,23 +543,12 @@ class Rfm9xSx127xModule:
         Returns:
             List of drained ModuleEvent instances.
         """
-        # PLAN-14 FIX (code_review-12.1 finding 9): Runtime thread-anchor guard.
-        # _drain_event_queue must run on the module's event loop thread. It fires
-        # only when a loop task is already running and the caller is not that
-        # task -- i.e. a genuine sync-context or cross-thread misuse while the
-        # loop is active. asyncio.current_task() raises RuntimeError with no
-        # running loop, so that case is caught and treated as "no loop" (no
-        # enforcement) to keep queue-exercising unit tests unbroken. Uses raise
-        # (not bare assert) so it survives python -O optimization.
-        loop_task: asyncio.Task[None] | None = self.event_loop_task
-        try:
-            current_task: asyncio.Task[None] | None = asyncio.current_task()
-        except RuntimeError:
-            current_task = None
-        if loop_task is not None and current_task is not loop_task:
-            raise RuntimeError(
-                "_drain_event_queue called from outside event loop thread"
-            )
+        # PLAN-15 FIX (Issue A): Use threading.get_ident() for true cross-thread detection.
+        # The Plan-14 guard incorrectly compared asyncio tasks, causing false positives when
+        # Scheduler (different task, same thread) calls _drain_event_queue during opt-out.
+        # This matches the InterruptBridge pattern (threading.RLock) from scheduler_patterns.md.
+        if self._event_loop_thread_id is not None and threading.get_ident() != self._event_loop_thread_id:
+            raise RuntimeError("_drain_event_queue called from outside event loop thread")
 
         drained: list[ModuleEvent[Any]] = []
         remaining: list[ModuleEvent[Any]] = []
@@ -569,7 +579,7 @@ class Rfm9xSx127xModule:
         """Store scheduler registration in blackboard for state access.
 
         Called by ModuleManager after scheduler.register_module().
-        States access via blackboard.get('_scheduler_registration').
+        States access via blackboard.get(_SCHEDULER_REGISTRATION_KEY).
 
         Args:
             scheduler_registration: Object implementing SchedulerRegistration protocol
@@ -584,9 +594,11 @@ class Rfm9xSx127xModule:
         # runtime isinstance() path while keeping mypy happy via the quoted annotation.
         if not isinstance(scheduler_registration, SchedulerRegistration):
             raise TypeError("scheduler_registration must implement SchedulerRegistration protocol")
-        self._blackboard.set("_scheduler_registration", scheduler_registration)
+        # PLAN-15 FIX (Issue B): use centralized _SCHEDULER_REGISTRATION_KEY from blackboard_keys.py for DRY compliance.
+        self._blackboard.set(_SCHEDULER_REGISTRATION_KEY, scheduler_registration)
 
     def get_scheduler_registration(self) -> SchedulerRegistration | None:
         """Retrieve scheduler registration from blackboard (for testing/debugging)."""
-        reg = self._blackboard.get("_scheduler_registration")
+        # PLAN-15 FIX (Issue B): use centralized _SCHEDULER_REGISTRATION_KEY from blackboard_keys.py for DRY compliance.
+        reg = self._blackboard.get(_SCHEDULER_REGISTRATION_KEY)
         return reg if isinstance(reg, SchedulerRegistration) else None

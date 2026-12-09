@@ -16,6 +16,7 @@
 
 import asyncio
 import importlib
+from contextlib import suppress
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -552,18 +553,41 @@ class TestEventQueueDrain:
         assert drained[0].event_type == EventType.TIMER
         assert module.get_event_queue_size() == 1
 
-    def test_drain_event_queue_sync_context_raises(
+    @pytest.mark.asyncio
+    async def test_drain_event_queue_from_different_task_same_thread_works(
         self, module: Any
     ) -> None:
-        # Simulate an active running loop by stashing a real loop-task reference,
-        # then drop out of the async context (asyncio.run completes the stunt).
-        async def _stunt() -> None:
-            module.event_loop_task = asyncio.current_task()
+        """Verify _drain_event_queue allows calls from different asyncio task in same thread.
 
-        asyncio.run(_stunt())
-        assert module.event_loop_task is not None
-        # Back in sync context: asyncio.current_task() is None, so the guard fires
-        # because a loop task exists and the caller is not on its thread.
+        This is the production scenario: Scheduler task calls module._drain_event_queue()
+        while module's event loop runs in a different task on the same thread.
+        """
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.IDLE))
+
+        # Simulate event loop running in a different task on same thread
+        module.event_loop_task = asyncio.create_task(asyncio.sleep(10))
+        await asyncio.sleep(0)  # Let task start
+        try:
+            # This should NOT raise — same thread, different task
+            drained = module._drain_event_queue(EventType.TIMER)
+            assert len(drained) == 1
+            assert drained[0].event_type == EventType.TIMER
+            assert module.get_event_queue_size() == 1
+        finally:
+            module.event_loop_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await module.event_loop_task
+
+    def test_drain_event_queue_cross_thread_raises(self, module: Any) -> None:
+        """Verify _drain_event_queue raises when called from a different thread."""
+        import threading
+
+        module.event_queue.put_nowait(ModuleEvent(event_type=EventType.TIMER))
+
+        # Simulate event loop running in another thread
+        module._event_loop_thread_id = threading.get_ident() + 1  # Different thread ID
+
         with pytest.raises(
             RuntimeError,
             match="_drain_event_queue called from outside event loop thread",
