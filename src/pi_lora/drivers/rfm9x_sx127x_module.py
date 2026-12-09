@@ -248,20 +248,45 @@ class Rfm9xSx127xModule:
             self.spi_bus = None
 
     def set_current_state(self, state: StateBits) -> None:
-        """Transition the module to *state*, firing ``on_exit``/``on_entry`` hooks."""
-        if self.current_state_instance is not None:
-            current_cls = type(self.current_state_instance)
-            cached = self.state_instances.get(current_cls)
-            if cached is not None and isinstance(cached, Rfm9xSx127xMode):
-                cached.on_exit(self, self._blackboard)
+        """Transition the module to *state*, firing ``on_exit``/``on_entry`` hooks.
 
+        State machine invariant: if on_exit fails, on_entry is NOT called.
+        If on_entry fails, state is rolled back to the previous state.
+
+        PLAN-16 FIX (§46.1.19): Proper sync exception handling with rollback.
+        Sync methods raise Exception (not CancelledError/BaseException), so
+        standard try/except Exception is appropriate. Cross-reference:
+        docs/patterns/exception_handling.md, docs/patterns/module_event_queue.md.
+        """
+        old_instance = self.current_state_instance
+        old_cls = type(old_instance) if old_instance is not None else None
+
+        # Resolve new instance first (may create if uncached)
         new_instance = self.state_instances.get(StateBitsMapping.from_bits(state).value)
         if new_instance is None:
             new_instance = self._create_state_instance(state)
             self.state_instances[type(new_instance)] = new_instance
 
+        # 1. Run on_exit on old state
+        if old_instance is not None and old_cls is not None:
+            cached = self.state_instances.get(old_cls)
+            if cached is not None and isinstance(cached, Rfm9xSx127xMode):
+                try:
+                    cached.on_exit(self, self._blackboard)
+                except Exception:
+                    logger.warning("on_exit failed for %s", old_cls.__name__)
+                    # Don't proceed to on_entry if on_exit failed
+                    raise
+
+        # 2. Commit new state and run on_entry
         self.current_state_instance = new_instance
-        self.current_state_instance.on_entry(self, self._blackboard)
+        try:
+            new_instance.on_entry(self, self._blackboard)
+        except Exception:
+            logger.warning("on_entry failed for %s", type(new_instance).__name__)
+            # Rollback to old state on entry failure
+            self.current_state_instance = old_instance
+            raise
 
     # PLAN-1 FIX (Issue 1): Add request_reset_transition() so UnknownState.on_entry()
     # can queue a RESET_STATE STATE_CHANGE event without importing EventType/StateChangeEvent

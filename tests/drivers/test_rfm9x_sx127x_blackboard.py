@@ -46,8 +46,10 @@ class TestBlackboard:
         bb.set("count", 42)
         bb.set("name", "test")
         assert bb.get_typed("count", int) == 42
-        assert bb.get_typed("name", int) is None
-        assert bb.get_typed("missing", int) is None
+        with pytest.raises(TypeError):
+            bb.get_typed("name", int)
+        with pytest.raises(KeyError):
+            bb.get_typed("missing", int)
 
     def test_delete_pop_clear(self) -> None:
         bb = Blackboard()

@@ -89,6 +89,15 @@ class TimerScheduler:
             self._generations[module] = self._generations.get(module, 0) + 1
             # 3. Remove from _intervals LAST — prevents new loop iterations.
             self._intervals.pop(module, None)
+            # 4. PLAN-16 FIX (§46.1.25): Clear failure tracking on opt-out so
+            # re-opt-in starts fresh. Matches Pattern 2 (Failure Count Cleanup on
+            # Unregister) from scheduler_patterns.md — opt-out should be treated
+            # like unregister for failure tracking purposes. Without this,
+            # accumulated failures cause excessive backoff on re-opt-in (e.g.,
+            # 5 failures → 32s; opt-out → opt-in → next failure uses 64s instead
+            # of 2s).
+            self._failure_counts.pop(module, None)
+            self._last_failure_log.pop(module, None)
         else:
             self._intervals[module] = interval
             # PLAN-6 FIX: Create task only when running and interval is set (opt-in).

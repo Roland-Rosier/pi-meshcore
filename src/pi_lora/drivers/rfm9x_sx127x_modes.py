@@ -708,7 +708,14 @@ class ResetState(Rfm9xSx127xMode):
         if notifier is not None:
             # Emit INIT_DONE with current state (RESET_STATE), success=True, detail.
             # current_state_instance is already ResetState (set by set_current_state()).
-            notifier(module, StateBits.RESET_STATE, True, "reset_complete")
+            try:
+                notifier(module, StateBits.RESET_STATE, True, "reset_complete")
+            except Exception as e:
+                # PLAN-16 FIX (§46.1.12): Notifier is best-effort; failure shouldn't
+                # break the state transition. The event queue is unbounded so
+                # put_nowait() only fails on programming errors (queue closed).
+                # Log and continue — module reaches RESET_STATE regardless.
+                logger.exception("Failed to emit INIT_DONE event: %s", e)
 
     async def on_event(
         self, event: "ModuleEvent[Any]", module: "Rfm9xSx127xModule", blackboard: "Blackboard"

@@ -76,11 +76,14 @@ class Blackboard:
         """Retrieve value by key, return default if missing."""
         return self._store.get(key, default)
 
-    def get_typed(self, key: str, type_: type[T]) -> T | None:
+    def get_typed(self, key: str, type_: type[T]) -> T:
         """Retrieve value by key with runtime type check.
 
-        Note: ``isinstance()`` cannot validate generic type parameters
-        (e.g. ``list[str]``, ``dict[str, int]``, ``Optional[int]``) due to
+        Raises:
+            KeyError: If key is not present in the blackboard.
+            TypeError: If key exists but value is not an instance of type_.
+
+        Note: This method does NOT validate generic type arguments due to
         Python type erasure. ``isinstance([1, 2], list[str])`` returns ``True``
         even though the elements are ints, not strings. The blackboard is
         designed for simple state tracking (enum values, ints, strings) and
@@ -91,14 +94,24 @@ class Blackboard:
         NOT that its elements are strings. For type-safe generic validation,
         use explicit assertions after retrieval.
 
-        # PLAN-8 FIX (§14.11): Added WARNING documenting generic type erasure
-        limitation of ``isinstance()`` for ``get_typed``; docstring-only, no
-        change to signature or body.
+        PLAN-16 FIX (§46.1.6): Missing key and wrong type are fundamentally
+        different failure modes. Missing key raises KeyError (forces explicit
+        handling); wrong type raises TypeError (signals data corruption). This
+        is a breaking change — all callers must handle KeyError/TypeError or
+        check `key in blackboard` first. Cross-reference: KNOWN_DEFECTS §46.1.6,
+        docs/patterns/exception_handling.md.
         """
-        value = self._store.get(key)
-        if isinstance(value, type_):
-            return value
-        return None
+        try:
+            value = self._store[key]
+        except KeyError:
+            raise KeyError(key) from None
+
+        if not isinstance(value, type_):
+            raise TypeError(
+                f"Blackboard key {key!r} has type {type(value).__name__}, "
+                f"expected {type_.__name__}"
+            )
+        return value
 
     def delete(self, key: str) -> None:
         """Remove key and value if present."""

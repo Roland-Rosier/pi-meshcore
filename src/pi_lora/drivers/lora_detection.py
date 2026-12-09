@@ -15,22 +15,16 @@
 from __future__ import annotations
 
 import logging
-import os
-import sys
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-# Add project root to Python path if not already present
-current_dir = os.path.abspath(os.path.dirname(__file__))
-project_root = os.path.abspath(os.path.join(current_dir, '..', '..'))
-
-if project_root not in sys.path:
-    sys.path.append(project_root)
-    print(f"✅ Added project root to sys.path: {project_root}")
-
+# PLAN-16 FIX (§46.1.2): Removed sys.path manipulation. The absolute import
+# works via editable install (pip install -e . / uv pip install -e .); the
+# sys.path hack + print() was a temporary workaround that polluted test
+# output (import-time side effect). Cross-reference: docs/patterns/cli_async_patterns.md.
 from pi_lora.drivers.lora_module import LoRaModule, LoRaModuleTypes
 
 

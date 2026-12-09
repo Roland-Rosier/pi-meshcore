@@ -66,6 +66,58 @@ class TestTimerScheduler:
         assert ts.get_interval(mock_module) is None
 
     @pytest.mark.asyncio
+    async def test_opt_out_clears_failure_counts(self, mock_module: MagicMock) -> None:
+        # §46.1.25 FIX (PLAN-16): opt-out must clear _failure_counts and
+        # _last_failure_log so re-opt-in starts fresh. Accumulated failures
+        # must NOT carry over: a single failure after opt-out → opt-in must
+        # backoff at 2**1 == 2.0s, not the accumulated 2**6 == 60s.
+        class _AlwaysFailingQueue:
+            async def put(self, item: object) -> None:
+                raise RuntimeError("event_queue full")
+
+            async def get(self) -> object:
+                return None
+
+        module = MagicMock()
+        module.event_queue = _AlwaysFailingQueue()
+        ts = TimerScheduler(default_interval=0.01)
+        ts.register_module(module, 0.01)
+        ts._running = True
+
+        recorded: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            recorded.append(seconds)
+
+        # Accumulate 5 consecutive failures via _do_tick (same generation).
+        with patch("asyncio.sleep", side_effect=fake_sleep):
+            for _ in range(5):
+                await ts._do_tick(module, 0.01, 0)
+        assert ts._failure_counts.get(module) == 5
+        assert recorded[-1] == 32.0  # 2 ** 5
+
+        # Opt out: failure tracking must be cleared.
+        ts.set_interval(module, None)
+        assert ts.get_interval(module) is None
+        assert ts._failure_counts.get(module) is None
+        assert ts._last_failure_log.get(module) is None
+        assert module not in ts._failure_counts
+        assert module not in ts._last_failure_log
+
+        # Opt back in: generation bumped, tracking still cleared.
+        ts.set_interval(module, 0.01)
+        assert ts.get_interval(module) == 0.01
+        assert ts._failure_counts.get(module) is None
+
+        # Single failure after re-opt-in must backoff at 2**1 == 2.0s.
+        recorded.clear()
+        gen = ts._generations.get(module, 0)
+        with patch("asyncio.sleep", side_effect=fake_sleep):
+            await ts._do_tick(module, 0.01, gen)
+        assert ts._failure_counts.get(module) == 1
+        assert recorded[-1] == 2.0
+
+    @pytest.mark.asyncio
     async def test_register_module_defers_task_until_start(
         self, mock_module: MagicMock
     ) -> None:
