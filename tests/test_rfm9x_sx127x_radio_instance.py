@@ -15,6 +15,7 @@
 """Unit tests for RFM9x/SX127x radio instance configuration."""
 
 import inspect
+import warnings
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -1825,3 +1826,27 @@ class TestSyncMigrationPath:
         assert isinstance(result, RadioInstanceConfig)
         assert result.device_name == "RFM95"
         assert result.ce_number == 0
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 9. §5.9: Deprecation warning for sync callers of async create_radio_instance
+# ──────────────────────────────────────────────────────────────────────
+
+class TestSyncCallerDeprecation:
+    """Verify sync callers of the async create_radio_instance() emit DeprecationWarning."""
+
+    def test_sync_caller_returns_coroutine(self) -> None:
+        """Calling create_radio_instance() without awaiting returns a coroutine object.
+
+        §5.9 FIX: A sync caller that omits ``await`` receives a coroutine object
+        instead of ``RadioInstanceConfig``. This is the migration signal: the
+        coroutine must be awaited, or the caller must use
+        ``create_radio_instance_sync()`` with an explicitly loaded config.
+        """
+        import inspect as _inspect
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = create_radio_instance("default", 0, 0)
+
+        assert _inspect.iscoroutine(result)

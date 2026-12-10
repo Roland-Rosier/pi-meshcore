@@ -384,7 +384,7 @@ exclude = [
 ]
 
 [tool.semgrep.ignores]
-# Tests using simulated SPI failures intentionally trigger generic exceptions.
+# Tests that verify simulated SPI failures intentionally trigger generic exceptions.
 "tests/**" = ["semgrep.lang.python.generic-error"]
 
 

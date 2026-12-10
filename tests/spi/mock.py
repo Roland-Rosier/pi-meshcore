@@ -78,7 +78,7 @@ class MockSpiBus:
         self._opened = False
         self._registers = {}
 
-    async def xfer2(self, data: list[int] | bytearray) -> list[int]:
+    async def xfer2(self, data: list[int] | bytearray | bytes) -> list[int]:
         """Transfer data through the SPI bus using in-memory simulation.
 
         Implements address-based register simulation matching ``FakeSpiDev``:
@@ -93,7 +93,7 @@ class MockSpiBus:
         Returns:
             List of received byte values (simulated response).
         """
-        if isinstance(data, bytearray):
+        if isinstance(data, bytearray | bytes):
             data = list(data)
 
         if not self._opened:

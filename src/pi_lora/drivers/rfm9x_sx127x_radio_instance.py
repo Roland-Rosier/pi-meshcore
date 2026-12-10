@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import warnings
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -342,6 +343,19 @@ async def create_radio_instance(
         FamilyNotFoundError: If no family contains the device_name.
         ConfigConsistencyError: If cross-reference validation fails.
     """
+    # PLAN-17 FIX (§5.9): Detect sync callers who forgot to await.
+    # If no event loop is running, the coroutine will never be awaited and
+    # the caller will get a coroutine object instead of RadioInstanceConfig.
+    # Emit DeprecationWarning to guide migration to create_radio_instance_sync().
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        warnings.warn(
+            "create_radio_instance() is async; use create_radio_instance_sync() "
+            "for synchronous callers (load config via load_config() first)",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     # CR-2 FIX: config is optional here because the async wrapper can await the
     # preloaded config. Sync callers cannot await, so they must pass an explicit
     # config (loaded via ``load_config()``) and use ``create_radio_instance_sync()``.

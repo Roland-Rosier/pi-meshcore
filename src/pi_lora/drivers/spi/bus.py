@@ -20,7 +20,7 @@ import logging
 import math
 from typing import Any, Protocol, cast
 
-from .locks import get_bus_lock
+from .locks import SpiLock, get_bus_lock
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class SpiBus(Protocol):
     def close(self) -> None:
         """Close the SPI bus."""
 
-    async def xfer2(self, data: list[int] | bytearray) -> list[int]:
+    async def xfer2(self, data: list[int] | bytearray | bytes) -> list[int]:
         """Transfer data through the SPI bus.
 
         Args:
@@ -286,7 +286,28 @@ class RealSpiBus:
                     f"Failed to close SPI bus {self.bus_number}.{self.device_number}: {close_err}"
                 ) from close_err
 
-    async def xfer2(self, data: list[int] | bytearray) -> list[int]:
+    async def _xfer2_with_lock(self, lock: SpiLock, data: list[int]) -> list[int]:
+        """Execute xfer2 inside lock with timeout.
+
+        Separated to allow asyncio.shield() wrapping in xfer2() so that
+        cancellation does not release the lock while the worker thread is
+        still executing spidev.xfer2(). This prevents the cancellation race
+        where lock release enables concurrent SPI transfers on the same bus.
+
+        PLAN-17 FIX (§3.3): Critical section shielded from cancellation.
+        Worker thread may complete after cancellation (uninterruptible C call),
+        but lock leakage is prevented. Cross-reference: KNOWN_DEFECTs §3.3,
+        docs/patterns/exception_handling.md Pattern 4 (asyncio.shield).
+        """
+        if self._spidev is None:
+            raise RuntimeError("SPI bus not opened")
+        async with lock:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._spidev.xfer2, data),
+                timeout=self._xfer_timeout,
+            )
+
+    async def xfer2(self, data: list[int] | bytearray | bytes) -> list[int]:
         """Transfer data through the SPI bus.
 
         Acquires the shared per-bus critical-section lock from the lock registry
@@ -329,7 +350,11 @@ class RealSpiBus:
         # bytearray for callers using bytearray (e.g., Rfm9xSx127xHandler).
         # spidev.xfer2() does not accept the buffer protocol; only spidev.writebytes2()
         # accepts a bytearray. This conversion to list[int] is therefore mandatory.
-        if isinstance(data, bytearray):
+        # PLAN-17 FIX (§3.4): Accept bytes in addition to bytearray. Both convert to list[int]
+        # for the underlying spidev C API which only accepts list[int]. This restores LSP
+        # compliance (protocol/implementation type match) and handles common bytes sources
+        # (struct.pack, file I/O, network protocols). Cross-reference: KNOWN_DEFECTs §3.4.
+        if isinstance(data, bytearray | bytes):
             data = list(data)
 
         # PLAN-27 FIX #2 (Findings 482-489, 511-519, CR-3.3): validate every
@@ -362,40 +387,36 @@ class RealSpiBus:
                 )
 
         lock = await get_bus_lock(self.bus_number)
-        async with lock:
-            # PLAN-22 FIX (Item 3): Timeout no longer attempts auto-recovery.
-            # Before: On timeout, close()/open() was attempted; if successful, original
-            # TimeoutError raised but bus state indeterminate. If recovery failed, bus closed.
-            # Now: Timeout ALWAYS closes bus and raises SpiBusError (subclass of RuntimeError).
-            # Caller MUST call bus.open() before retrying. This eliminates indeterminate state.
-            # C1 VERIFIED: No callers catch TimeoutError from xfer2() — blast radius zero.
+        # PLAN-17 FIX (§3.3): Shield the critical section from cancellation.
+        # Prevents lock release while worker thread executes spidev.xfer2().
+        try:
+            return await asyncio.shield(self._xfer2_with_lock(lock, data))
+        except asyncio.CancelledError:
+            # Shield exits, lock released (by _xfer2_with_lock's async with),
+            # then CancelledError propagates. Correct semantics.
+            raise
+        except asyncio.TimeoutError as err:  # noqa: UP041
+            logger.warning(
+                "SPI xfer2 timeout on bus %d (%.1fs). Closing bus; caller must reopen.",
+                self.bus_number, self._xfer_timeout,
+            )
+            # PLAN-26 FIX (Findings 408, 446, 494): close() can raise SpiBusError (e.g., if
+            # spidev.close() fails). If we let that propagate, the original TimeoutError is
+            # lost. Catch close() failure, log it, then raise the timeout error with the
+            # close failure as __context__ so both are visible to debuggers.
+            # Cross-reference: durable summary docs/plan_summaries/2026_10_08_hardening_spike.md — plan-25 bus.py scope (4 CRITICAL + 8 HIGH from code_review-24.1).
             try:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(self._spidev.xfer2, data),
-                    timeout=self._xfer_timeout,
+                self.close()
+            except SpiBusError as close_err:
+                logger.error(
+                    "Failed to close SPI bus %d.%d after timeout: %s",
+                    self.bus_number, self.device_number, close_err
                 )
-            except asyncio.TimeoutError as err:  # noqa: UP041
-                logger.warning(
-                    "SPI xfer2 timeout on bus %d (%.1fs). Closing bus; caller must reopen.",
-                    self.bus_number, self._xfer_timeout,
-                )
-                # PLAN-26 FIX (Findings 408, 446, 494): close() can raise SpiBusError (e.g., if
-                # spidev.close() fails). If we let that propagate, the original TimeoutError is
-                # lost. Catch close() failure, log it, then raise the timeout error with the
-                # close failure as __context__ so both are visible to debuggers.
-                # Cross-reference: durable summary docs/plan_summaries/2026_10_08_hardening_spike.md — plan-25 bus.py scope (4 CRITICAL + 8 HIGH from code_review-24.1).
-                try:
-                    self.close()
-                except SpiBusError as close_err:
-                    logger.error(
-                        "Failed to close SPI bus %d.%d after timeout: %s",
-                        self.bus_number, self.device_number, close_err
-                    )
-                timeout_error = SpiBusError(
-                    f"SPI xfer2 timeout on bus {self.bus_number} after {self._xfer_timeout}s. "
-                    f"Bus is now closed. Call bus.open() before retrying."
-                )
-                raise timeout_error from err
+            timeout_error = SpiBusError(
+                f"SPI xfer2 timeout on bus {self.bus_number} after {self._xfer_timeout}s. "
+                f"Bus is now closed. Call bus.open() before retrying."
+            )
+            raise timeout_error from err
 
     # PLAN-20: Restore safe default (Plan-14 regression fix). Factory contract:
     # create() returns unopened bus; properties readable before open(). Return 0/False

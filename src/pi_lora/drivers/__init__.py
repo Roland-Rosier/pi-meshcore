@@ -29,6 +29,12 @@ from .rfm9x_sx127x_radio_instance import (
 )
 from .spi.bus import SpiBusError
 
+# PLAN-17 FIX (§5.9): create_radio_instance and create_radio_instance_from_default
+# are ASYNC functions. Synchronous callers MUST use create_radio_instance_sync()
+# with an explicitly loaded config (from load_config()). The async variants
+# auto-load the default config via get_preloaded_config() when config=None.
+# Using the async functions without await returns a coroutine, not RadioInstanceConfig.
+
 __all__: list[str] = [
     "RadioInstanceConfig",
     "DeviceIdentity",

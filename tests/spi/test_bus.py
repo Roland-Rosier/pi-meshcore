@@ -20,6 +20,8 @@ complementary test proves the guard lifts once the bus has been closed.
 """
 
 import asyncio
+import contextlib
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -227,3 +229,101 @@ class TestRealSpiBusCloseResourceLeak:
             # PLAN-26 FIX (Finding 484): _spidev IS nulled on failure to allow reopen.
             assert bus._spidev is None
             assert exc_info.value.__cause__ is failure
+
+
+class TestRealSpiBusXfer2AcceptsBytes:
+    """Issue 1 §3.4 Fix: ``xfer2`` accepts ``bytes`` in addition to
+    ``list[int] | bytearray``.
+
+    The spidev C API only accepts ``list[int]``, so ``bytes`` must be converted
+    via ``list(data)`` before the underlying call. This test pins the widened
+    protocol union and the widened mock union (LSP compliance).
+    """
+
+    @pytest.mark.asyncio
+    async def test_xfer2_accepts_bytes(self) -> None:
+        """Passing ``bytes`` is accepted and converted to ``list[int]`` before the kernel call."""
+        with FakeSpiBusKernelFactory().create_bus(bus=0, device=0) as bus:
+            received = await bus.xfer2(bytes([0x00, 0x42]))
+            assert isinstance(received, list)
+            assert all(isinstance(b, int) for b in received)
+
+    @pytest.mark.asyncio
+    async def test_xfer2_accepts_bytearray(self) -> None:
+        """Passing ``bytearray`` remains accepted (pre-existing contract)."""
+        with FakeSpiBusKernelFactory().create_bus(bus=0, device=0) as bus:
+            received = await bus.xfer2(bytearray([0x00, 0x42]))
+            assert isinstance(received, list)
+            assert all(isinstance(b, int) for b in received)
+
+
+class TestRealSpiBusCancellationRace:
+    """Issue 5 §3.3 Fix: the SPI critical-section lock is not released while the
+    worker thread is still executing xfer2 after the calling task is cancelled.
+
+    Two buses on the same bus number share a single per-bus lock. Task 1's
+    ``xfer2`` worker is blocked on a ``threading.Barrier`` (modeling the blocking
+    ``spidev.xfer2`` C call) and task 1 is cancelled shortly after starting. With
+    the ``asyncio.shield`` fix the lock stays held until the worker completes; a
+    leaked lock (old behavior) would release on cancellation, letting a second
+    transfer on the same bus run concurrently.
+    """
+
+    @pytest.mark.asyncio
+    async def test_spi_cancellation_race(self) -> None:
+        """No concurrent SPI transfers on one bus after cancellation (PLAN-17 shield)."""
+        release = threading.Event()
+        active_lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def slow_xfer(*_args: Any) -> list[int]:
+            nonlocal active, max_active
+            with active_lock:
+                active += 1
+                if active > max_active:
+                    max_active = active
+            # Blocks the worker thread (models the blocking spidev.xfer2 C call)
+            # until the event is set, so worker1 stays active across task1's
+            # cancellation.
+            release.wait()
+            return [42]
+
+        with (
+            FakeSpiBusKernelFactory().create_bus(bus=1, device=0) as bus_a,
+            FakeSpiBusKernelFactory().create_bus(bus=1, device=1) as bus_b,
+        ):
+            assert bus_a._spidev is not None
+            assert bus_b._spidev is not None
+            bus_a._spidev.xfer2 = slow_xfer
+            bus_b._spidev.xfer2 = slow_xfer
+
+            task1 = asyncio.create_task(bus_a.xfer2([0x7f, 0x42]))
+            await asyncio.sleep(0.02)
+            with active_lock:
+                assert active == 1, "worker1 must have started before cancel"
+
+            task1.cancel()
+            # Worker thread is uninterruptible; it keeps running to completion
+            # while task1's coroutine raises CancelledError. The cancellation is
+            # absorbed so the test can observe contention.
+            with contextlib.suppress(asyncio.CancelledError):
+                await task1
+
+            # worker1 is still active (blocked on the event). Start task2 on the
+            # same bus number. With the shield fix the lock stays held while
+            # worker1 runs, so task2's worker cannot begin; a leaked lock would
+            # let both workers run concurrently.
+            task2 = asyncio.create_task(bus_b.xfer2([0x7f, 0x42]))
+            await asyncio.sleep(0.05)
+            with active_lock:
+                observed_max = max_active
+
+            assert observed_max == 1, (
+                "no concurrent SPI transfers on one bus (PLAN-17 shield prevents "
+                "the §3.3 cancellation race)"
+            )
+
+            # Release the blocked workers so they complete.
+            release.set()
+            await asyncio.wait_for(task2, timeout=1.0)

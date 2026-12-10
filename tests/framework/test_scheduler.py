@@ -118,6 +118,39 @@ class TestTimerScheduler:
         assert recorded[-1] == 2.0
 
     @pytest.mark.asyncio
+    async def test_get_last_failure_time_accessor(self, mock_module: MagicMock) -> None:
+        # §4.1 FIX (PLAN-17): get_last_failure_time() exposes the previously dead
+        # _last_failure_log. Drive a failure via _do_tick (always-failing queue)
+        # and assert the accessor returns the recorded timestamp; an unregistered
+        # module returns None.
+        class _AlwaysFailingQueue:
+            async def put(self, item: object) -> None:
+                raise RuntimeError("event_queue full")
+
+            async def get(self) -> object:
+                return None
+
+        module = MagicMock()
+        module.event_queue = _AlwaysFailingQueue()
+        ts = TimerScheduler(default_interval=0.01)
+        ts.register_module(module, 0.01)
+        ts._running = True
+
+        assert ts.get_last_failure_time(module) is None
+
+        with patch("asyncio.sleep", side_effect=lambda _s: asyncio.sleep(0)):
+            await ts._do_tick(module, 0.01, 0)
+
+        recorded = ts.get_last_failure_time(module)
+        assert recorded is not None
+        assert recorded == ts._last_failure_log[module]
+        assert recorded > 0.0
+
+        # Unregistered module never has a failure record.
+        other = MagicMock()
+        assert ts.get_last_failure_time(other) is None
+
+    @pytest.mark.asyncio
     async def test_register_module_defers_task_until_start(
         self, mock_module: MagicMock
     ) -> None:

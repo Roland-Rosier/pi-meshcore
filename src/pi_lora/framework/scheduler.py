@@ -44,6 +44,9 @@ class TimerScheduler:
         self._intervals: dict[Rfm9xSx127xModule, float] = {}
         self._failure_counts: dict[Rfm9xSx127xModule, int] = {}
         self._last_failure_log: dict[Rfm9xSx127xModule, float] = {}
+        # PLAN-17 FIX (§4.1): Retained for observability via get_last_failure_time().
+        # Previously dead code (written on failure, popped on opt-out/unregister, never read).
+        # Now exposed for debugging/monitoring timer delivery failures.
         self._tasks: dict[Rfm9xSx127xModule, asyncio.Task[None]] = {}
         self._registered: set[Rfm9xSx127xModule] = set()
         self._running = False
@@ -110,6 +113,17 @@ class TimerScheduler:
 
     def get_interval(self, module: Rfm9xSx127xModule) -> float | None:
         return self._intervals.get(module, None)
+
+    def get_last_failure_time(self, module: Rfm9xSx127xModule) -> float | None:
+        """Return timestamp of last failure for module, or None if no failures recorded.
+
+        For observability/debugging: tracks when a module's timer task last failed
+        to deliver a TIMER event (queue full, module stopped, etc.).
+
+        PLAN-17 FIX (§4.1): Exposes _last_failure_log for observability. Previously
+        written but never read (dead code). Cross-reference: KNOWN_DEFECTs §4.1.
+        """
+        return self._last_failure_log.get(module)
 
     async def start(self) -> None:
         self._running = True

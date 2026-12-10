@@ -175,14 +175,14 @@ class FakeSpiDev:
         """Set no CS setting (no-op in simulation)."""
         pass
 
-    def xfer2(self, data: list[int] | bytearray) -> list[int]:
+    def xfer2(self, data: list[int] | bytearray | bytes) -> list[int]:
         """Simulate SPI transfer.
 
         :param data: Data to transfer (write bytes)
         :return: Received data (read bytes)
         :raises Exception: If simulating an error condition
         """
-        if isinstance(data, bytearray):
+        if isinstance(data, bytearray | bytes):
             data = list(data)
 
         if not self._opened:
