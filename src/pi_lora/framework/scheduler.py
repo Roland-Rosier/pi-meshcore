@@ -543,7 +543,46 @@ class InterruptBridge:
         with self._trigger_lock:
             self._running = False
             self._loop = None
-        # Now safe to cancel tasks — no new interrupts can be processed
+
+        # PLAN-18 FIX (§4.2): Drain remaining queued interrupts before cancelling tasks.
+        # trigger_interrupt() does not check _running and can queue items in _trigger_queue
+        # after the lock is released. Both _drain_sync_queue and _interrupt_task exit on
+        # _running=False, so items would be lost. Process all pending interrupts here.
+        # Drain _async_trigger_queue (already in async queue)
+        while not self._async_trigger_queue.empty():
+            try:
+                gpio_pin = self._async_trigger_queue.get_nowait()
+                module = self._interrupt_map.get(gpio_pin)
+                if module:
+                    with contextlib.suppress(asyncio.QueueFull, AttributeError):
+                        module.event_queue.put_nowait(
+                            ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
+                        )
+            except asyncio.QueueEmpty:
+                break
+
+        # Drain _trigger_queue (thread-safe producer queue) by running drain logic inline
+        while True:
+            try:
+                gpio_pin = self._trigger_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._async_trigger_queue.put_nowait(gpio_pin)
+            except asyncio.QueueFull:
+                # Drop oldest to make room (same policy as trigger_interrupt)
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    self._async_trigger_queue.get_nowait()
+                    self._async_trigger_queue.put_nowait(gpio_pin)
+                # Now process the newly added item
+                module = self._interrupt_map.get(gpio_pin)
+                if module:
+                    with contextlib.suppress(asyncio.QueueFull, AttributeError):
+                        module.event_queue.put_nowait(
+                            ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
+                        )
+
+        # Now safe to cancel tasks — all queued interrupts processed
         if self._task and not self._task.done():
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

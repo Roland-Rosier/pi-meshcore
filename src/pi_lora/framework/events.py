@@ -63,7 +63,10 @@ class ModuleEvent(Generic[T]):
 
     event_type: EventType
     payload: T | None = None
-    timestamp: float = field(default_factory=lambda: monotonic())  # nosemgrep: maintainability.return-not-in-function
+    # PLAN-18 FIX (§4.15): Use monotonic directly as default_factory instead of lambda.
+    # Lambda allocates new function per instance; direct reference avoids allocation.
+    # Cross-reference: KNOWN_DEFECTs §4.15.
+    timestamp: float = field(default_factory=monotonic)
     source: str = ""
 
 

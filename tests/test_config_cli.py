@@ -27,8 +27,8 @@ import pytest
 import typer
 
 from pi_lora.cli.config import (
-    list_assemblies_impl,
-    show_config_impl,
+    list_assemblies,
+    show_config,
 )
 from pi_lora.framework.exceptions import (
     AssemblyNotFoundError,
@@ -41,10 +41,10 @@ async def _run_list_assemblies(
     mock_application: MagicMock,
     **kwargs: Any,
 ) -> int:
-    """Invoke ``list_assemblies_impl`` directly with a mocked Application.
+    """Invoke ``list_assemblies`` directly with a mocked Application.
 
     ``typer.testing.CliRunner`` does not await async commands, so the command
-    body is exercised by calling ``list_assemblies_impl`` directly after
+    body is exercised by calling ``list_assemblies`` directly after
     patching ``Application``. Output is captured by swapping ``sys.stdout`` /
     ``sys.stderr`` to ``capture`` (rich ``Console`` and ``typer.echo`` both write
     to ``sys.stdout``). Returns the exit code produced (0 on success, 1 on error).
@@ -56,7 +56,7 @@ async def _run_list_assemblies(
     exit_code: int = 0
     with patch("pi_lora.cli.config.Application", return_value=mock_application):
         try:
-            await list_assemblies_impl(**kwargs)
+            await list_assemblies(**kwargs)
         except (SystemExit, typer.Exit) as exc:
             exit_code = getattr(exc, "code", 1)
         finally:
@@ -70,7 +70,7 @@ async def _run_show_config(
     mock_application: MagicMock,
     **kwargs: Any,
 ) -> int:
-    """Invoke ``show_config_impl`` directly with a mocked Application.
+    """Invoke ``show_config`` directly with a mocked Application.
 
     Patches ``pi_lora.cli.config.Application`` and swaps ``sys.stdout`` /
     ``sys.stderr`` to ``capture`` so the rich ``Console`` output and the
@@ -84,7 +84,7 @@ async def _run_show_config(
     exit_code: int = 0
     with patch("pi_lora.cli.config.Application", return_value=mock_application):
         try:
-            await show_config_impl(**kwargs)
+            await show_config(**kwargs)
         except (SystemExit, typer.Exit) as exc:
             exit_code = getattr(exc, "code", 1)
         finally:
@@ -302,18 +302,26 @@ class TestEnsureLoggedRemoved:
         assert not hasattr(_cfg, "_ensure_logged")
         assert "_ensure_logged" not in _cfg.__dict__
 
-    def test_impl_accepts_plain_kwargs(self) -> None:
-        """The ``_impl`` helpers take plain keyword defaults, not Typer annotations."""
+    def test_public_commands_use_typer_defaults(self) -> None:
+        """The consolidated public commands use typer.Argument/Option defaults."""
         import inspect
 
-        for impl in (list_assemblies_impl, show_config_impl):
-            sig = inspect.signature(impl)
-            for param in sig.parameters.values():
-                if param.default is inspect._empty:
-                    continue
-                assert param.default in (False, None), (
-                    f"{impl.__name__} param {param.name} default is not a plain value"
-                )
+        for fn in (list_assemblies, show_config):
+            sig = inspect.signature(fn)
+            typer_defaults: list[Any] = [
+                param.default
+                for param in sig.parameters.values()
+                if param.default is not inspect._empty
+            ]
+            assert typer_defaults, (
+                f"{fn.__name__} must have typer annotations, not plain defaults"
+            )
+            assert any(
+                type(d).__name__ not in {"bool", "NoneType"}
+                for d in typer_defaults
+            ), (
+                f"{fn.__name__} defaults must include typer objects, not plain values"
+            )
 
 
 if __name__ == "__main__":

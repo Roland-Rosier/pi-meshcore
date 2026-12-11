@@ -96,13 +96,16 @@ def _format_config_json(config: RadioInstanceConfig | list[RadioInstanceConfig])
     return json.dumps(_serialize(config), indent=2)
 
 
-async def list_assemblies_impl(
-    verbose: bool = False,
-    json_output: bool = False,
-    config_file: str | None = None,
+@app.command("list-assemblies")
+async def list_assemblies(
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show module name and device count"),
+    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
+    config_file: str | None = typer.Option(None, "--config", "-c", help="Custom config file path"),
 ) -> None:
     """List available assemblies."""
-
+    # PLAN-18 FIX (§5.3): Consolidated _impl + wrapper into single decorated function.
+    # Previously each command had _impl (logic) + wrapper (typer decorators), requiring
+    # manual parameter mapping sync. Now single source of truth. Cross-reference: KNOWN_DEFECTs §5.3.
     custom_path: Path | None = Path(config_file) if config_file else None
 
     application = Application()
@@ -129,29 +132,18 @@ async def list_assemblies_impl(
             typer.echo(f"  {a['assembly_name']}")
 
 
-@app.command("list-assemblies")
-async def list_assemblies(
-    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show module name and device count"),
+@app.command("show-config")
+async def show_config(
+    assembly_name: str = typer.Argument(..., help="Assembly name to query"),
+    spi: int | None = typer.Option(None, "--spi", help="SPI device ID (e.g., 0)"),
+    ce: int | None = typer.Option(None, "--ce", help="CE number (e.g., 0 or 1)"),
     json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
     config_file: str | None = typer.Option(None, "--config", "-c", help="Custom config file path"),
 ) -> None:
-    """List available assemblies."""
-    await list_assemblies_impl(
-        verbose=verbose,
-        json_output=json_output,
-        config_file=config_file,
-    )
-
-
-async def show_config_impl(
-    assembly_name: str,
-    spi: int | None = None,
-    ce: int | None = None,
-    json_output: bool = False,
-    config_file: str | None = None,
-) -> None:
     """Show configuration for an assembly."""
-
+    # PLAN-18 FIX (§5.3): Consolidated _impl + wrapper into single decorated function.
+    # Previously each command had _impl (logic) + wrapper (typer decorators), requiring
+    # manual parameter mapping sync. Now single source of truth. Cross-reference: KNOWN_DEFECTs §5.3.
     custom_path: Path | None = Path(config_file) if config_file else None
 
     application = Application()
@@ -182,24 +174,6 @@ async def show_config_impl(
                 typer.echo()
         else:
             typer.echo(_format_config_text(result))
-
-
-@app.command("show-config")
-async def show_config(
-    assembly_name: str = typer.Argument(..., help="Assembly name to query"),
-    spi: int | None = typer.Option(None, "--spi", help="SPI device ID (e.g., 0)"),
-    ce: int | None = typer.Option(None, "--ce", help="CE number (e.g., 0 or 1)"),
-    json_output: bool = typer.Option(False, "--json", help="Output as JSON"),
-    config_file: str | None = typer.Option(None, "--config", "-c", help="Custom config file path"),
-) -> None:
-    """Show configuration for an assembly."""
-    await show_config_impl(
-        assembly_name=assembly_name,
-        spi=spi,
-        ce=ce,
-        json_output=json_output,
-        config_file=config_file,
-    )
 
 
 if __name__ == "__main__":

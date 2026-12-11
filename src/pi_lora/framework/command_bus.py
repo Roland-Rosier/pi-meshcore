@@ -193,4 +193,10 @@ class CommandBus:
             event_type=EventType.COMMAND,
             payload=CommandEvent(command),
         )
-        await module.event_queue.put(event)
+        # PLAN-18 FIX (§5.15): Add timeout to prevent indefinite block on full module event queue.
+        # Module event queue is intentionally unbounded (allows put_nowait during init per
+        # docs/patterns/module_event_queue.md:301), so put_nowait/QueueFull patterns used
+        # by InterruptBridge/TimerScheduler are not viable. A 5s timeout bounds wait if the
+        # module's event loop has stopped/crashed while commands keep arriving.
+        # Cross-reference: KNOWN_DEFECTs §5.15, docs/patterns/scheduler_patterns.md Pattern 4.
+        await asyncio.wait_for(module.event_queue.put(event), timeout=5.0)

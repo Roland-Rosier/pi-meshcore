@@ -65,15 +65,20 @@ def _resolve_default_path() -> Path:
     ))
 
 
+# PLAN-18 FIX (§5.7): Add force_reload parameter for API symmetry with get_preloaded_config.
+# load_config always reads from disk (no cache), so force_reload is accepted but ignored.
+# Prevents TypeError for callers passing force_reload=True. Cross-reference: KNOWN_DEFECTs §5.7.
 def load_config(
     config_path: Path | None = None,
     config_name: str | None = None,
+    force_reload: bool = False,  # Accepted for API symmetry with get_preloaded_config; ignored since load_config always reads from disk
 ) -> Rfm9xSx127xConfig:
     """Load and validate a full RFM9x/SX127x configuration.
 
     Args:
         config_path: Explicit YAML file path. Defaults to the built-in default.
         config_name: Name key to look up in the YAML (e.g., "devices", "families").
+        force_reload: Accepted for API symmetry with `get_preloaded_config`; ignored since `load_config` always reads from disk.
 
     Returns:
         Validated Rfm9xSx127xConfig instance.

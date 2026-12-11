@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 import typer
 
-from pi_lora.cli.config import list_assemblies_impl, show_config_impl
+from pi_lora.cli.config import list_assemblies, show_config
 
 
 async def _capture_output(coro: Any) -> str:
@@ -57,7 +57,7 @@ class TestListAssembliesIntegration:
     async def test_list_assemblies_returns_default(self) -> None:
         """list-assemblies returns 'default' from default YAML config."""
         output = await _capture_output(
-            list_assemblies_impl(verbose=False, json_output=False, config_file=None)
+            list_assemblies(verbose=False, json_output=False, config_file=None)
         )
         assert "default" in output
 
@@ -65,7 +65,7 @@ class TestListAssembliesIntegration:
     async def test_list_assemblies_verbose_shows_details(self) -> None:
         """list-assemblies --verbose shows module name and device count."""
         output = await _capture_output(
-            list_assemblies_impl(verbose=True, json_output=False, config_file=None)
+            list_assemblies(verbose=True, json_output=False, config_file=None)
         )
         assert "default" in output
         assert "lora_pi_434_868" in output
@@ -74,7 +74,7 @@ class TestListAssembliesIntegration:
     async def test_list_assemblies_json_produces_valid_json(self) -> None:
         """list-assemblies --json produces valid JSON."""
         output = await _capture_output(
-            list_assemblies_impl(verbose=False, json_output=True, config_file=None)
+            list_assemblies(verbose=False, json_output=True, config_file=None)
         )
         parsed = json.loads(output)
         assert isinstance(parsed, list)
@@ -89,7 +89,7 @@ class TestShowConfigIntegration:
     async def test_show_config_default_returns_configs(self) -> None:
         """show-config default returns both RFM95 and RFM98 configs."""
         output = await _capture_output(
-            show_config_impl(assembly_name="default", spi=None, ce=None, json_output=False, config_file=None)
+            show_config(assembly_name="default", spi=None, ce=None, json_output=False, config_file=None)
         )
         assert "RFM" in output
 
@@ -97,7 +97,7 @@ class TestShowConfigIntegration:
     async def test_show_config_default_spi_ce_0_returns_rfm95(self) -> None:
         """show-config default --spi 0 --ce 0 returns RFM95 config."""
         output = await _capture_output(
-            show_config_impl(assembly_name="default", spi=0, ce=0, json_output=False, config_file=None)
+            show_config(assembly_name="default", spi=0, ce=0, json_output=False, config_file=None)
         )
         assert "RFM95" in output
 
@@ -105,7 +105,7 @@ class TestShowConfigIntegration:
     async def test_show_config_default_spi_ce_1_returns_rfm98(self) -> None:
         """show-config default --spi 0 --ce 1 returns RFM98 config."""
         output = await _capture_output(
-            show_config_impl(assembly_name="default", spi=0, ce=1, json_output=False, config_file=None)
+            show_config(assembly_name="default", spi=0, ce=1, json_output=False, config_file=None)
         )
         assert "RFM98" in output
 
@@ -113,7 +113,7 @@ class TestShowConfigIntegration:
     async def test_show_config_nonexistent_exits_with_error(self) -> None:
         """show-config nonexistent exits with code 1."""
         output = await _capture_output(
-            show_config_impl(assembly_name="nonexistent", spi=None, ce=None, json_output=False, config_file=None)
+            show_config(assembly_name="nonexistent", spi=None, ce=None, json_output=False, config_file=None)
         )
         assert "Error" in output or output == ""
 
@@ -121,7 +121,7 @@ class TestShowConfigIntegration:
     async def test_show_config_invalid_spi_ce_exits_with_error(self) -> None:
         """show-config default --spi 99 --ce 99 exits with code 1."""
         output = await _capture_output(
-            show_config_impl(assembly_name="default", spi=99, ce=99, json_output=False, config_file=None)
+            show_config(assembly_name="default", spi=99, ce=99, json_output=False, config_file=None)
         )
         assert "Error" in output or output == ""
 
@@ -129,7 +129,7 @@ class TestShowConfigIntegration:
     async def test_show_config_json_produces_valid_json(self) -> None:
         """show-config --json produces valid JSON."""
         output = await _capture_output(
-            show_config_impl(assembly_name="default", spi=None, ce=None, json_output=True, config_file=None)
+            show_config(assembly_name="default", spi=None, ce=None, json_output=True, config_file=None)
         )
         if output:
             try:
