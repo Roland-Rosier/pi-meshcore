@@ -189,8 +189,14 @@ class TimerScheduler:
         #
         # * Option A (exponential backoff, chosen). On each failure we log once,
         #   increment ``_failure_counts[module]``, and wait
-        #   ``min(2 ** failure_count, 60)`` seconds before the next attempt. The
-        #   interval grows 1s -> 2s -> 4s -> 8s -> ... -> 60s cap, so consecutive
+         #   ``min(2 ** failure_count, 60)`` seconds before the next attempt. The
+         #   interval grows 2s -> 4s -> 8s -> 16s -> ... -> 60s cap, so consecutive
+         #
+         # PLAN-18 FIX (Issue A): Backoff starts at 2s (2 ** 1), not 1s.
+         #   ``_failure_counts[module]`` is seeded at 1 after the first failure, so
+         #   ``min(2 ** failure_count, 60)`` yields 2, 4, 8, 16, 32, then 60s cap.
+         #   The prior "1s -> 2s -> 4s" literal below was an off-by-one vs the
+         #   formula. See KNOWN_DEFECTs.md and docs/patterns/scheduler_patterns.md.
         #   failures are logged logarithmically rather than linearly. A successful
         #   ``put`` resets ``_failure_counts[module]`` to 0, so the next failure
         #   starts again at ``2 ** 1``. This bounds spam: even if the queue stays
@@ -316,6 +322,7 @@ class IdlePacer:
     async def _idle_task(self) -> None:
         while self._running:
             now = time.monotonic()
+            served_this_iteration: bool = False
             for module in list(self._idle_enabled_modules):
                 module_id = id(module)
                 # Per-module exponential backoff: if this module's queue was full,
@@ -328,6 +335,7 @@ class IdlePacer:
 
                 try:
                     await module.event_queue.put(ModuleEvent(EventType.IDLE))
+                    served_this_iteration = True
                     # Success — reset failure count and drop any active backoff
                     # window so the next failure restarts the exponential curve at
                     # 0.1s (mirrors TimerScheduler's recovery reset).
@@ -355,7 +363,30 @@ class IdlePacer:
             # and drift accumulates. This is acceptable for current use cases (LoRa
             # idle rates are low, <100 Hz). If precise pacing becomes required, implement
             # elapsed-time compensation: sleep max(0, min_interval - elapsed).
-            await asyncio.sleep(self._min_interval)  # Base idle interval
+            #
+            # PLAN-18 FIX (Issue B): Wakeup selection by module state. The naive
+            # min(min_interval, earliest_backoff) is a NO-OP here: exponential
+            # backoff floors at 0.2s (count=6), which always exceeds min_interval
+            # (0.01s), so min() always returns min_interval and never extends the
+            # sleep — a fully-backoff set would keep spinning at ~10ms. The correct
+            # approach (see KNOWN_DEFECTs.md and
+            # docs/patterns/scheduler_patterns.md) only extends the sleep to the
+            # earliest backoff expiry when ALL enabled modules are in backoff,
+            # preserving the min_interval floor whenever any module is served.
+            if not self._idle_enabled_modules or served_this_iteration:
+                # No modules to pace, or at least one non-backoff module was served
+                # this iteration → keep the base idle floor to pace it.
+                await asyncio.sleep(self._min_interval)
+            elif self._backoff_until:
+                # At least one enabled module sits inside a backoff window → sleep
+                # until the earliest expiry instead of spinning on min_interval.
+                await asyncio.sleep(max(0.0, min(self._backoff_until.values()) - now))
+            else:
+                # Every enabled module failed to put but none is in a backoff window
+                # (failure count <= 5, backoff not yet engaged) → keep the base idle
+                # floor instead of calling min() on an empty dict, which would raise
+                # TypeError. Cross-reference: KNOWN_DEFECTs.md Section 8 / Issue B.
+                await asyncio.sleep(self._min_interval)
 
 
 class InterruptBridge:

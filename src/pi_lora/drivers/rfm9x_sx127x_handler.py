@@ -30,6 +30,12 @@ if TYPE_CHECKING:
     from .rfm9x_sx127x_module import Rfm9xSx127xModule
 
 
+# SX127x frequency step divisor: 2^19 = 524288
+# Derived from 32 MHz crystal oscillator: 32_000_000 / 2^19 = 61.035 Hz/step
+FREQ_STEP_DIVISOR: int = 524288
+# PLAN-18 FIX (Issue E): 524288 (= 2^19) was previously inlined as a magic number at the calc site; now a module-level named constant with a documented derivation, per coding culture. KNOWN_DEFECTS.md / docs/coding_culture.md.
+
+
 @dataclass(frozen=True)
 class FrequencyCalculationConfig:
     """Configuration for LoRa frequency register calculations."""
@@ -118,7 +124,7 @@ class Rfm9xSx127xHandler:
             logging.getLogger(__name__).warning(
                 "%s", "osc_freq_hz not configured; defaulting to 32 MHz"
             )
-        freq_register_value: int = (freq_khz * 1_000 * 524288) // osc_freq
+        freq_register_value: int = (freq_khz * 1_000 * FREQ_STEP_DIVISOR) // osc_freq
         lsb: int = freq_register_value & 0xFF
         mid: int = (freq_register_value & 0xFF00) >> 8
         msb: int = (freq_register_value & 0xFF0000) >> 16

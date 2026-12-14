@@ -26,7 +26,23 @@ logger = logging.getLogger(__name__)
 
 
 class SpiBus(Protocol):
-    """Protocol defining the SPI bus interface."""
+    """SPI bus interface for LoRa modules.
+
+    Factory Contract: `SpiBusFactory.create()` returns an UNopened bus.
+    The caller MUST call `open(bus, device)` before using the bus.
+
+    Property Setters: all setters (`max_speed_hz`, `mode`, `lsbfirst`, `no_cs`)
+    raise `RuntimeError` if the bus is not opened, preventing silent
+    configuration loss. Configure properties only after `open()` succeeds.
+
+    Property Getters: return safe defaults (0/False) when the bus is unopened.
+    """
+    # PLAN-18 FIX (Issue C, H-2 anti-regression from Plan-20): all four property
+    # setters (`max_speed_hz`, `mode`, `lsbfirst`, `no_cs`) raise RuntimeError when
+    # the bus is unopened, preventing silent configuration loss. This is a
+    # documented breaking change: callers MUST follow the factory contract
+    # create() -> open(bus, device) -> configure properties. Cross-reference:
+    # KNOWN_DEFECTs.md and docs/protocol_contracts.md.
 
     def open(self) -> None:
         """Open the SPI bus using bus/device set at construction.
@@ -107,7 +123,13 @@ _spidev_patch_active: contextvars.ContextVar[int] = contextvars.ContextVar(
 
 
 class RealSpiBus:
-    """Real implementation of SpiBus wrapping spidev.SpiDev."""
+    """Real implementation of SpiBus wrapping spidev.SpiDev.
+
+    Follows the SpiBus factory contract: created unopened; the caller MUST
+    call `open()` before use. Property setters raise `RuntimeError` when the
+    bus is unopened (silent config loss prevented); getters return safe
+    defaults (0/False) when unopened.
+    """
 
     def __init__(
         self,

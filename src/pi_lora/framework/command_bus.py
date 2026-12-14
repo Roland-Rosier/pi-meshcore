@@ -51,10 +51,17 @@ class CommandBus:
         # (i.e., existing has higher or equal priority).
         # PLAN-8 FIX (Item 8b): Unified "priority number"/"priority level" terminology.
         # The mixed wording caused confusion. Cross-reference: KNOWN_DEFECTs.md Section 8.
+        # PLAN-18 FIX (Issue D): The prior raise wording "at priority >= {existing[1]}"
+        # was cognitively inverted against the "0=highest" semantics (a caller reading
+        # ">= X" on a 0=highest scale misreads the rejection). New wording states the
+        # existing priority explicitly with 0=highest and names the rejection reason.
+        # Cross-reference: KNOWN_DEFECTs.md (priority semantics) and
+        # docs/patterns/command_bus_patterns.md (stale: describes "higher=first"; do not edit).
         if existing is not None and existing[1] <= priority:
             raise ValueError(
                 f"Handler for '{command_type.__name__}' already registered "
-                f"at priority >= {existing[1]}"
+                f"at priority {existing[1]} (0=highest). "
+                f"New handler priority {priority} is lower or equal — rejected."
             )
         self._handlers[command_type] = (handler, priority)
 

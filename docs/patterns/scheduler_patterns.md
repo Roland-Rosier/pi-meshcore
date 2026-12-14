@@ -277,6 +277,7 @@ def unregister_module(self, module: Rfm9xSx127xModule) -> None:
 # Plan-11 fix 1.5: Backoff NOT conditional on custom interval
 # WRONG: if interval is not None: backoff...
 # CORRECT: Always apply backoff
+# Backoff sequence: 2s -> 4s -> 8s -> 16s -> 32s -> 60s cap
 backoff_interval = min(2 ** count, 60.0)
 ```
 

@@ -593,6 +593,53 @@ class TestIdlePacer:
         # (counts 1-6); iterations 7-8 were skipped while inside _backoff_until.
         assert module.event_queue.put_calls == 6
 
+    @pytest.mark.asyncio
+    async def test_idle_pacer_backoff_efficiency(self) -> None:
+        """Blocker 5.5: when ALL enabled modules sit inside their backoff window,
+        the idle task extends its sleep to the earliest backoff expiry instead of
+        spinning on ``min_interval`` (~10ms). Verify the recorded sleep duration
+        reflects the backoff expiry, not ``min_interval`` (deterministic: no real
+        timing is involved, only the requested duration is recorded).
+        """
+
+        class _BoundedQueue:
+            def __init__(self, capacity: int) -> None:
+                self._q: asyncio.Queue[object] = asyncio.Queue(maxsize=capacity)
+
+            async def put(self, item: object) -> None:
+                await self._q.put(item)
+
+            async def get(self, *_args: object, **_kwargs: object) -> object:
+                return await self._q.get()
+
+        module = MagicMock()
+        module.event_queue = _BoundedQueue(capacity=1)
+        pacer = IdlePacer(min_interval=0.01)
+        pacer.set_idle_enabled(module, True)
+        pacer._running = True
+
+        # Force the module into a backoff window directly (simulating a prior
+        # failure that engaged exponential backoff).
+        pacer._backoff_until[id(module)] = time.monotonic() + 0.5
+
+        recorded: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            recorded.append(seconds)
+            # Halt the loop after the first iteration by flipping _running.
+            pacer._running = False
+
+        with patch("asyncio.sleep", side_effect=fake_sleep):
+            await pacer._idle_task()
+
+        assert recorded, "asyncio.sleep must have been called once"
+        # Fully-backoff module must extend the sleep to the backoff expiry (~0.5s),
+        # NOT spin on the 10ms min_interval floor.
+        assert recorded[0] >= 0.49, (
+            "Fully-backoff modules must extend the sleep to the backoff expiry, "
+            f"not spin on min_interval; recorded={recorded[0]}"
+        )
+
 
 class TestInterruptBridge:
     """Verify InterruptBridge GPIO→module mapping."""
