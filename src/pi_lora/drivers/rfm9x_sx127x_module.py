@@ -30,6 +30,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from aiologic import Lock
+
 # PLAN-15 FIX (Issue B): centralized blackboard keys in blackboard_keys.py for DRY compliance.
 # All three keys are imported here (not from rfm9x_sx127x_modes) to enforce single
 # source of truth across the driver layer. Cross-reference: blackboard_keys.py,
@@ -128,6 +130,12 @@ class Rfm9xSx127xModule:
              lambda: deque(maxlen=1000)
          )
         self._event_waiters: dict[EventType, list[_EventWaiter]] = defaultdict(list)
+        # PLAN-20 FIX (Issue 5 / KNOWN_DEFECTs §46.1.21): per-event-type aiologic.Lock
+        # guards the replay-check + waiter-registration in wait_for_event() so the
+        # check-and-register is atomic across asyncio tasks. aiologic.Lock() is a sync
+        # constructor (no running event loop needed), so defaultdict(Lock) is safe to
+        # build eagerly here. Cross-reference: docs/patterns/concurrency_lazy_async_lock.md.
+        self._waiter_registration_locks: dict[EventType, Lock] = defaultdict(Lock)
 
     def _initialize(self, state: StateBits) -> None:
         """Initialize module state in load-bearing order.
@@ -342,9 +350,15 @@ class Rfm9xSx127xModule:
         return not self.is_in_lora_mode()
 
     async def write_and_verify_frequency_for_khz(self, frequency_khz: int) -> bool:
-        """Guard method: only allows frequency write in SLEEP or STANDBY state."""
+        """Guard method: allows frequency write in SLEEP, STANDBY, and error/reset states.
+
+        Error/reset states (ERROR, NOT_A_DEVICE, UNKNOWN, RESET) are included because
+        the device may be attempting to reset back to a known state, which requires
+        frequency configuration.
+        """
         if self.current_state_instance is not None:
             mode_bits = type(self.current_state_instance).MODE_BITS
+            # Allowed: SLEEP/STANDBY (normal operation) + error/reset states (device recovery)
             if mode_bits in (ModeBits.SLEEP_OR_ERROR_OR_NOT_A_DEVICE_OR_UNKNOWN_OR_RESET, ModeBits.STANDBY):
                 freq_config = FrequencyCalculationConfig(
                     osc_freq_hz=self.radio_config.osc_freq_hz
@@ -353,7 +367,10 @@ class Rfm9xSx127xModule:
                     self, freq_config, frequency_khz
                 )
                 return success
-        raise RuntimeError("Frequency write only allowed in SLEEP or STANDBY mode")
+        raise RuntimeError(
+            "Frequency write only allowed in SLEEP, STANDBY, or error/reset states "
+            "(device may be recovering to known state)"
+        )
 
     # Encapsulation getters (for Application.get_status())
     def get_current_state_name(self) -> str:
@@ -385,7 +402,17 @@ class Rfm9xSx127xModule:
         self._stop_mode = mode
         if mode == StopMode.PAUSE:
             self._paused = True
-            return  # Keep task running but stop dispatching
+            # PLAN-20 FIX (Issue 4 / KNOWN_DEFECTs §46.1.20): Clean up waiters even
+            # in PAUSE mode. Previously waiters leaked and received stale events while
+            # paused. Cleanup is identical to DRAIN/CANCEL_ALL — waiters re-register if
+            # needed after resume (wait_for_event called again). Loop stays running,
+            # _paused=True, queue keeps accepting events.
+            for waiter_list in self._event_waiters.values():
+                for waiter in waiter_list:
+                    if waiter.result is None:
+                        waiter.event.set()
+            self._event_waiters.clear()
+            return
 
         # PLAN-8 FIX (§14.9): Clean up all pending event waiters to prevent
         # memory leak when module stops while waiters pending.
@@ -497,21 +524,29 @@ class Rfm9xSx127xModule:
         """Wait for an event matching predicate, with timeout. Replays already-buffered events."""
         check_pred = predicate or (lambda _: True)
 
-        # Replay check: return buffered events that already match (race-free: nothing else runs between check and registration)
-        buffered = self._event_buffer.get(event_type)
-        if buffered is not None:
-            events: list[ModuleEvent[Any]] = list(buffered)
-            for ev in reversed(events):
-                if check_pred(ev):
-                    found: ModuleEvent[Any] = ev
-                    return found
+        # PLAN-20 FIX (Issue 5 / KNOWN_DEFECTs §46.1.21): Make the replay check +
+        # waiter registration atomic with a per-event-type aiologic.Lock. The prior
+        # "race-free" comment was wrong: in a multi-task scenario there is a window
+        # between the buffer check and waiter registration where an event could be
+        # buffered and missed. Holding the lock over both steps closes that window.
+        # The lock is held only for the brief check+register section, never during
+        # the wait, so there is no deadlock with the event loop.
+        async with self._waiter_registration_locks[event_type]:
+            # Replay check: return buffered events that already match
+            buffered = self._event_buffer.get(event_type)
+            if buffered is not None:
+                events: list[ModuleEvent[Any]] = list(buffered)
+                for ev in reversed(events):
+                    if check_pred(ev):
+                        found: ModuleEvent[Any] = ev
+                        return found
 
-        # No match yet — register and wait
-        waiter = _EventWaiter(
-            predicate=check_pred,
-            event=asyncio.Event(),
-        )
-        self._event_waiters[event_type].append(waiter)
+            # No match yet — register and wait
+            waiter = _EventWaiter(
+                predicate=check_pred,
+                event=asyncio.Event(),
+            )
+            self._event_waiters[event_type].append(waiter)
 
         try:
             try:

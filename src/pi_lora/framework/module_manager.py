@@ -205,6 +205,12 @@ class ModuleManager:
                     module.set_scheduler_registration(scheduler)
                 except AttributeError:
                     # Test double without set_scheduler_registration — skip cleanly
+                    # BUT warn if this looks like a real module (production code bug)
+                    if not type(module).__module__.startswith("tests."):
+                        logger.warning(
+                            "Module %s missing set_scheduler_registration — possible refactoring error",
+                            type(module).__name__
+                        )
                     pass
 
                 # Plan-13 registration order + pending list pattern

@@ -26,7 +26,6 @@ Bit layout of RegOpMode:
 """
 
 import logging
-from collections.abc import Callable
 from enum import Enum, IntFlag
 from typing import TYPE_CHECKING, Any, cast
 
@@ -698,14 +697,16 @@ class ResetState(Rfm9xSx127xMode):
         # theoretical uninstalled edge case. Single source of truth key
         # _INIT_DONE_NOTIFIER_KEY (DRY). Cross-reference: rfm9x_sx127x_module.py,
         # framework/events.py InitDoneEvent, EventType.INIT_DONE.
-        notifier = cast(
-            Callable[
-                ["Rfm9xSx127xModule", StateBits, bool, str],
-                None,
-            ],
-            blackboard.get(_INIT_DONE_NOTIFIER_KEY),
-        )
-        if notifier is not None:
+        # PLAN-20 FIX (Issue 2 / KNOWN_DEFECTs §40.3 item 5): get the notifier
+        # directly and guard with callable() before invoking. The prior cast() only
+        # satisfied mypy; it performed no runtime callability check, so a non-callable
+        # object in the blackboard (e.g. a test misconfiguration holding a str/int)
+        # would raise TypeError at the call site instead of being handled gracefully.
+        # callable() is the runtime guard; the existing try/except still covers notifier
+        # runtime failures. Cross-reference: docs/patterns/cli_async_patterns.md
+        # ("cast for mypy, runtime guard for safety").
+        notifier = blackboard.get(_INIT_DONE_NOTIFIER_KEY)
+        if notifier is not None and callable(notifier):
             # Emit INIT_DONE with current state (RESET_STATE), success=True, detail.
             # current_state_instance is already ResetState (set by set_current_state()).
             try:
