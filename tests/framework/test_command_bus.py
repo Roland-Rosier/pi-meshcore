@@ -614,3 +614,51 @@ class TestMROResolution:
             bus.register_handler(
                 TestCommand, lambda _cmd: None, priority=0
             )
+
+    @pytest.mark.asyncio
+    async def test_mro_priority_behavior(self) -> None:
+        # Issue 30.7: priority NEVER drives MRO resolution. A derived-class
+        # handler registered at a LOWER priority (higher number) still wins over
+        # a base-class handler registered at a higher priority (lower number),
+        # because MRO order (most specific first in type(command).__mro__) drives
+        # hierarchy resolution; priority only disambiguates same-type
+        # duplicates.
+        bus = CommandBus()
+
+        @dataclass
+        class A:
+            action: str = "a"
+
+        @dataclass
+        class B(A):
+            action: str = "b"
+
+        a_calls: list[str] = []
+        b_calls: list[str] = []
+
+        def a_handler(cmd: A) -> str:
+            a_calls.append(cmd.action)
+            return "a"
+
+        def b_handler(cmd: B) -> str:
+            b_calls.append(cmd.action)
+            return "b"
+
+        bus.register_handler(A, a_handler, priority=0)
+        bus.register_handler(B, b_handler, priority=5)
+        instance = B(action="x")
+        ret = await bus.execute(instance)
+        assert ret == "b"
+        assert b_calls == ["x"]
+        assert a_calls == []
+
+        # Priority rejection: same-type registration at equal priority (0) is
+        # rejected; a strictly higher priority (lower number, -1) replaces the
+        # existing handler.
+        bus.register_handler(TestCommand, lambda _cmd: None, priority=0)
+        with pytest.raises(
+            ValueError, match=r"Handler for 'TestCommand' already registered"
+        ):
+            bus.register_handler(TestCommand, lambda _cmd: None, priority=0)
+        bus.register_handler(TestCommand, lambda _cmd: None, priority=-1)
+        assert bus._handlers[TestCommand][1] == -1

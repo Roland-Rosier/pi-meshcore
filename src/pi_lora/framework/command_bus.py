@@ -28,7 +28,34 @@ if TYPE_CHECKING:
 
 
 class CommandBus:
-    """Registry of command handlers keyed by command type with module resolver."""
+    """Registry of command handlers keyed by command type with module resolver.
+
+    Handler lookup (``execute()``) follows standard Python MRO resolution:
+    ``type(command).__mro__`` is iterated in order and the first registered
+    handler wins, matching ``isinstance``/``except`` semantics exactly. Priority
+    does NOT affect this hierarchy resolution — a handler registered for a base
+    class ``A`` always matches before a handler registered for a derived class
+    ``B`` when ``A`` appears first in the command's MRO (this is the diamond
+    inheritance case the old depth-based lookup broke).
+
+    The *priority* parameter ONLY disambiguates handlers registered for the exact
+    same command type: *register_handler* rejects a new handler when an existing
+    handler for that type has priority ``<=`` the new priority
+    (``0`` = highest; a lower number is higher priority). Because of this,
+    priority is irrelevant to hierarchy resolution.
+
+    PLAN-22 FIX (Issue 30.7): The prior docstring implied priority drove handler
+    ordering / hierarchy resolution. Priority only disambiguates same-type
+    duplicates; MRO order drives hierarchy resolution.
+    Cross-reference: docs/concurrency_patterns.md (CommandBus MRO Resolution),
+    docs/plan_summaries/2026_10_08_hardening_spike.md (Command Bus Plans 4-38),
+    KNOWN_DEFECTs.md §30.7.
+    """
+    # PLAN-22 FIX (Issue 30.7): This docstring now documents that priority only
+    # disambiguates same-type duplicates and never drives MRO/hierarchy
+    # resolution; MRO order (first match in type(command).__mro__ wins) drives
+    # hierarchy resolution. Cross-reference: KNOWN_DEFECTs.md §30.7,
+    # docs/concurrency_patterns.md (CommandBus MRO Resolution).
 
     def __init__(self) -> None:
         self._handlers: dict[type[Any], tuple[Callable[..., Any], int]] = {}
@@ -40,11 +67,28 @@ class CommandBus:
         handler: Callable[..., Any],
         priority: int = 0,
     ) -> None:
-        """Register *handler* for *command_type* with optional *priority*.
+        """Register *handler* for *command_type*.
 
-        Raises when an existing handler is already registered at an equal or
-        higher priority.
+        *priority* uses ``0`` = highest priority semantics (a lower number is a
+        higher priority). It ONLY disambiguates handlers registered for the exact
+        same *command_type*; it does NOT affect hierarchy resolution in
+        *execute()* (MRO order drives that, matching ``isinstance``/``except``).
+
+        Raises ``ValueError`` when an existing handler for *command_type* has
+        priority ``<=`` *priority* (i.e., the existing handler already has equal
+        or higher priority). Priority does NOT affect hierarchy resolution — a
+        handler for a base class always matches before a handler for a derived
+        class when the base appears first in the command's MRO.
+
+        PLAN-22 FIX (Issue 30.7): Clarified that priority only rejects same-type
+        duplicates; it never drives MRO/hierarchy resolution.
+        Cross-reference: KNOWN_DEFECTs.md §30.7,
+        docs/concurrency_patterns.md (CommandBus MRO Resolution),
+        docs/plan_summaries/2026_10_08_hardening_spike.md.
         """
+        # PLAN-22 FIX (Issue 30.7): priority semantics = 0=highest, used ONLY to
+        # reject same-type duplicates (existing[1] <= priority). Priority never
+        # drives MRO/hierarchy resolution. Cross-reference: KNOWN_DEFECTs.md §30.7.
         existing = self._handlers.get(command_type)
         # Priority: lower number = higher priority (0 = highest).
         # Reject if an existing handler has priority <= new priority

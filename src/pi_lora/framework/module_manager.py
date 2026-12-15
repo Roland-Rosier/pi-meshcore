@@ -56,7 +56,14 @@ async def _rollback_pending(
     Durable summary docs/plan_summaries/2026_10_08_hardening_spike.md
     (Module Manager Plans 4-38: rollback ExceptionGroup handling).
     """
-    rollback_errors: list[Exception] = []
+    rollback_errors: list[Exception | ExceptionGroup] = []
+    # PLAN-22 FIX (Issue 32.3.13): rollback_errors holds members of an ExceptionGroup
+    # (eg.exceptions from except ExceptionGroup as eg:), which may themselves be nested
+    # ExceptionGroups. Annotated list[Exception | ExceptionGroup] for type-completeness.
+    # The list was typed list[Exception], which failed mypy --strict when extended with
+    # eg.exceptions (ExceptionGroup members are BaseException, not Exception). Fix prevents
+    # the type-check failure.
+    # Cross-reference: code_review-28.6 / docs/plan_summaries/2026_10_08_hardening_spike.md.
     # Rollback ExceptionGroup handling (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md).
     # Catch ExceptionGroup from scheduler.unregister_module()
     # which raises ExceptionGroup (scheduler.py:659). ExceptionGroup is BaseException,
@@ -270,6 +277,9 @@ class ModuleManager:
                 # Plan-25: Catch ExceptionGroup from scheduler.unregister_module()
                 # which raises ExceptionGroup (scheduler.py:659). ExceptionGroup is BaseException,
                 # not Exception. Match Application.stop() pattern (application.py:217).
+                # PLAN-22 FIX (Issue 32.3.13): cross-reference code_review-28.6. The _rollback_pending
+                # handler (module_manager.py) raises the aggregated ExceptionGroup produced there;
+                # this handler re-raises it unchanged to preserve the original group identity.
                 except (Exception, ExceptionGroup) as rollback_exc:
                     # Plan-25: when unregister failures aggregate into an ExceptionGroup,
                     # main tracking must still reset and the "rolled back" warning must

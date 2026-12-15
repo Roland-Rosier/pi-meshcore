@@ -1275,6 +1275,57 @@ class TestScheduler:
         await sched.stop()
 
     @pytest.mark.asyncio
+    async def test_unregister_module_atomic_on_partial_failure(
+        self, mock_module: MagicMock
+    ) -> None:
+        # §30.13 FIX (PLAN-22): Scheduler.unregister_module() gathers the three
+        # components concurrently with return_exceptions=True, so a failure in ONE
+        # component does NOT prevent the OTHERs from executing (maximal partial
+        # progress). The aggregated ExceptionGroup must still contain the failing
+        # error. Mock only the timer component to raise; the idle and interrupt
+        # components must still complete their unregistration.
+        async def _timer_raise(module: MagicMock) -> None:
+            raise ExceptionGroup("timer error", [ValueError("timer-1")])
+
+        mock_timer = MagicMock()
+        mock_timer.side_effect = _timer_raise  # type: ignore[assignment]
+
+        sched = Scheduler()
+        sched.register_module(
+            mock_module,
+            timer_interval=1.0,
+            idle_enabled=True,
+            interrupt_gpio_pins=[25],
+        )
+        assert 25 in sched.interrupt_bridge._interrupt_map
+        assert mock_module in sched.idle_pacer._idle_enabled_modules
+
+        # Only the timer component fails; the other two keep running.
+        sched.timer_scheduler.unregister_module = mock_timer  # type: ignore[assignment]
+
+        def _flatten(exc: BaseException) -> list[BaseException]:
+            if isinstance(exc, ExceptionGroup):
+                flattened: list[BaseException] = []
+                for sub in exc.exceptions:
+                    flattened.extend(_flatten(sub))
+                return flattened
+            return [exc]
+
+        with pytest.raises(ExceptionGroup) as exc_info:
+            await sched.unregister_module(mock_module)
+
+        contained = _flatten(exc_info.value)
+        # The aggregated ExceptionGroup contains the failing timer error.
+        assert any(
+            type(e) is ValueError and e.args == ("timer-1",) for e in contained
+        )
+        # Maximal partial progress: the mocked timer component was still invoked.
+        assert mock_timer.called
+        # The OTHER two components completed their unregistration (state changed).
+        assert mock_module not in sched.idle_pacer._idle_enabled_modules
+        assert 25 not in sched.interrupt_bridge._interrupt_map
+
+    @pytest.mark.asyncio
     async def test_unregister_module_aggregates_exception_groups(self) -> None:
         # CR-29-5 FIX: Scheduler.unregister_module() raises an ExceptionGroup at
         # the end, so it must catch ExceptionGroup (a BaseException, NOT an

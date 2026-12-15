@@ -758,37 +758,39 @@ class Scheduler:
         await self.idle_pacer.stop()
         await self.timer_scheduler.stop()
 
+    # PLAN-22 FIX (Issue 30.13 / KNOWN_DEFECTs): unregister all three components
+    # concurrently via asyncio.gather(*coros, return_exceptions=True) so a failure
+    # in one component does not mask the others and maximal partial progress is
+    # preserved. Aggregate every error into a single ExceptionGroup raised at the
+    # end (see docs/patterns/scheduler_patterns.md,
+    # docs/patterns/exception_handling.md, docs/concurrency_patterns.md). The sync
+    # components are wrapped as awaitables: timer_scheduler.unregister_module is
+    # already a coroutine; idle_pacer.set_idle_enabled is wrapped in
+    # _unregister_idle (event loop thread); interrupt_bridge.unregister_module is
+    # wrapped in asyncio.to_thread (worker thread — it only mutates _interrupt_map
+    # and never touches the event loop).
     async def unregister_module(self, module: Rfm9xSx127xModule) -> None:
-        # Scheduler fix: collect errors and raise ExceptionGroup so component
-        # failures don't mask others (Plan-26). See
-        # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
+        unregister_coros = [
+            self.timer_scheduler.unregister_module(module),
+            self._unregister_idle(module),
+            asyncio.to_thread(self.interrupt_bridge.unregister_module, module),
+        ]
+        results = await asyncio.gather(
+            *unregister_coros, return_exceptions=True
+        )
         errors: list[Exception] = []
-        # Scheduler fix: catch ExceptionGroup from component unregister (see
-        # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)').
-        try:
-            await self.timer_scheduler.unregister_module(module)
-        except ExceptionGroup as eg:
-            errors.extend(eg.exceptions)
-        except Exception as e:
-            errors.append(e)
-        # Scheduler fix: catch ExceptionGroup from component unregister (see
-        # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)').
-        try:
-            self.idle_pacer.set_idle_enabled(module, False)
-        except ExceptionGroup as eg:
-            errors.extend(eg.exceptions)
-        except Exception as e:
-            errors.append(e)
-        # Scheduler fix: catch ExceptionGroup from component unregister (see
-        # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)').
-        try:
-            self.interrupt_bridge.unregister_module(module)
-        except ExceptionGroup as eg:
-            errors.extend(eg.exceptions)
-        except Exception as e:
-            errors.append(e)
+        for result in results:
+            if isinstance(result, Exception):
+                errors.append(result)
         if errors:
-            raise ExceptionGroup("Errors during Scheduler.unregister_module()", errors)
+            raise ExceptionGroup(
+                "Errors during Scheduler.unregister_module()", errors
+            )
+
+    async def _unregister_idle(self, module: Rfm9xSx127xModule) -> None:
+        # PLAN-22 FIX (Issue 30.13): sync IdlePacer.set_idle_enabled wrapped as a
+        # coroutine for the concurrent gather; runs in the event loop thread.
+        self.idle_pacer.set_idle_enabled(module, False)
 
     def register_module(
         self,
