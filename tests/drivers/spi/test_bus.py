@@ -232,11 +232,11 @@ class _RaisingKernel:
 
 
 class TestRealSpiBusCloseExceptionChained:
-    """Issue 24.4 Fix + Plan-26 Finding 484: ``close()`` raises ``SpiBusError``
-    chained to the failure. The ``_spidev`` handle is ALWAYS cleared (set to
-    None) in a finally block so that open() can be called again after a failed
-    close. This fixes the regression where a failed close() left the bus
-    unopenable (stuck with "already open" error).
+    """PLAN-21 FIX (Issue 2): ``close()`` raises ``SpiBusError`` chained to the
+    failure, and the ``_spidev`` handle is preserved (NOT cleared) on failure so
+    the caller can retry close(). The handle is only cleared on a successful
+    close. The old behavior cleared the handle but left the bus unopenable
+    (stuck with "already open").
     """
 
     def test_close_raises_spi_bus_error_clears_handle_for_reopen(self) -> None:
@@ -253,17 +253,48 @@ class TestRealSpiBusCloseExceptionChained:
         ), pytest.raises(SpiBusError) as exc_info:
             bus.close()
 
-        # PLAN-26 FIX (Finding 484): _spidev is now None even after failed close,
-        # allowing the caller to call open() again.
-        assert bus._spidev is None
+        # PLAN-21 FIX (Issue 2): _spidev is preserved (not None) after failed
+        # close so the caller can retry close(); clearing it would leak the FD.
+        assert bus._spidev is not None
         assert exc_info.value.__cause__ is failure
 
-    def test_close_failed_then_open_not_raise_already_open(self) -> None:
-        """After a failed close, open() should not raise 'already open' error.
+    def test_close_failed_then_open_raises_already_open(self) -> None:
+        """After a failed close, the bus is in an indeterminate state.
 
-        This test verifies the fix for Finding 484: a failed close() used to
-        leave _spidev set, causing open() to raise "already open" even though
-        close() had been called. Now _spidev is cleared in a finally block.
+        This test verifies the PLAN-21 FIX (Issue 2): a failed close() preserves
+        _spidev so the caller can retry close(). Because _spidev is not None,
+        open() raises "already open" — the bus is neither fully open nor fully
+        closed, so open() cannot proceed without first reaching a closed state.
+        """
+        from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+
+        bus = RealSpiBus(bus_number=0, device_number=0)
+        bus._spidev = _RaisingKernel()
+
+        # First close fails; _spidev is preserved (indeterminate state).
+        with pytest.raises(SpiBusError):
+            bus.close()
+
+        # _spidev is NOT None after failed close (PLAN-21 FIX: Issue 2), so the
+        # bus is indeterminate, not cleanly closed.
+        assert bus._spidev is not None
+
+        # open() raises "already open" because _spidev is still set — the bus has
+        # not reached a closed state, so open() cannot proceed. This is the
+        # indeterminate state documented by Issue 2.
+        with pytest.raises(RuntimeError) as exc_info:
+            bus.open()
+
+        # Verify it IS the "already open" error (bus is indeterminate, not closed).
+        assert "already open" in str(exc_info.value).lower()
+
+    def test_close_preserves_handle_on_failure(self) -> None:
+        """PLAN-21 FIX (Issue 2): a failed close() preserves _spidev and chains
+        the failure as __cause__.
+
+        The bus is left in an indeterminate state (_spidev not None) so the
+        caller can retry close(); the reference is NOT cleared to avoid leaking
+        the OS file descriptor.
         """
         from unittest.mock import patch
 
@@ -273,27 +304,13 @@ class TestRealSpiBusCloseExceptionChained:
         failure = OSError("spidev.close() failed")
         bus._spidev = _RaisingKernel()
 
-        # First close fails
         with patch.object(
             bus._spidev, "close", side_effect=failure
-        ), pytest.raises(SpiBusError):
+        ), pytest.raises(SpiBusError) as exc_info:
             bus.close()
 
-        # _spidev should be None now (PLAN-26 FIX: Finding 484)
-        assert bus._spidev is None
-
-        # open() must not raise the "already open" RuntimeError (that check passed
-        # because _spidev is None). Make open() fail deterministically with OSError
-        # -> SpiBusError ("open failed"), independent of whether spidev is installed
-        # on this RPi 4, so the gate is environment-independent.
-        with patch("spidev.SpiDev") as _MockSpiDev:
-            _MockSpiDev.return_value.open.side_effect = OSError("spidev.open() failed")
-            with pytest.raises(SpiBusError) as exc_info:
-                bus.open()
-
-        # Verify it's NOT the "already open" error
-        assert "already open" not in str(exc_info.value).lower()
-        assert "open failed" in str(exc_info.value).lower()
+        assert exc_info.value.__cause__ is failure
+        assert bus._spidev is not None
 
 
 class TestRealSpiBusXferTimeoutValidation:

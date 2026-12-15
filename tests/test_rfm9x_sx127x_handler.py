@@ -23,6 +23,7 @@ from pi_lora.drivers.rfm9x_sx127x_handler import (
     Rfm9xSx127xHandler,
 )
 from pi_lora.drivers.rfm9x_sx127x_modes import ModeBits, RegisterLayout
+from pi_lora.drivers.spi.bus import SpiBusError
 from tests.spi.mock import MockSpiBusFactory
 
 
@@ -254,6 +255,20 @@ class TestRfm9xSx127xHandlerSpiErrorHandling:
         module = MockModule(BrokenSpiBus())
         with pytest.raises(ValueError, match="SPI bus xfer2 raised during read"):
             await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MSB)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_read_reg_raises_on_short_response(self) -> None:
+        # PLAN-21 FIX (Issue 1): read_reg must fail-fast with SpiBusError when the
+        # SPI bus xfer2 returns fewer than 2 bytes (previously returned 0, masking
+        # hardware communication errors). Cross-reference: rfm9x_sx127x_handler.py.
+        class ShortResponseSpiBus:
+            async def xfer2(self, data: list[int]) -> list[int]:
+                return [0x00]
+
+        module = MockModule(ShortResponseSpiBus())
+        with pytest.raises(SpiBusError) as excinfo:
+            await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MSB)  # type: ignore[arg-type]
+        assert isinstance(excinfo.value, SpiBusError)
 
     @pytest.mark.asyncio
     async def test_write_register_spi_error(self) -> None:

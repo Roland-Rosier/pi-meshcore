@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .rfm9x_sx127x_modes import ModeBits, RegisterLayout
+from .spi.bus import SpiBusError
 
 if TYPE_CHECKING:
     from .rfm9x_sx127x_module import Rfm9xSx127xModule
@@ -53,7 +54,14 @@ class Rfm9xSx127xHandler:
         if spi_bus is None:
             raise RuntimeError("module.spi_bus is None")
         response = await spi_bus.xfer2([register & 0x7F, 0x00])
-        return response[1] if len(response) > 1 else 0
+        # PLAN-21 FIX (Issue 1 / KNOWN_DEFECTs §30.2): read_reg previously returned 0 on a
+        # <2-byte SPI response, masking hardware communication errors. Fail-fast with
+        # SpiBusError instead; caller MUST call bus.open() before retrying.
+        if len(response) < 2:
+            raise SpiBusError(
+                f"SPI read_reg: expected 2 bytes, got {len(response)} for register 0x{register:02X}"
+            )
+        return response[1]
 
     @staticmethod
     async def write_reg(module: "Rfm9xSx127xModule", register: int, value: int) -> None:  # noqa: UP037

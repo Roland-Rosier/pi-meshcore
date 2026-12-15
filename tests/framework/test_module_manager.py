@@ -216,6 +216,43 @@ class TestLoadFromConfig:
         assert any("rolled back" in msg.lower() for msg in caplog.messages)
 
     @pytest.mark.asyncio
+    async def test_module_manager_parses_wpi_prefix(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """PLAN-21 FIX (Issue 3): ModuleManager parses a 'WPi' prefix from a DIO
+        GPIO mapping (e.g. ``DIO0:WPi27`` -> extracts 27) and registers the pin.
+
+        Mirrors ``test_scheduler_registered_with_gpios``: the extracted pin is the
+        observable output of ``load_from_config`` and lands as a key in the
+        scheduler's interrupt bridge map.
+        """
+        mm = ModuleManager()
+        radio_configs: list[RadioInstanceConfig] = [
+            RadioInstanceConfig(
+                module_name="LoPi4",
+                spi_device_id=0,
+                ce_number=1,
+                device_name="RFM98W",
+                min_radio_freq_hz=400000,
+                max_radio_freq_hz=500000,
+                osc_freq_hz=38_400_000,
+                family_name="SX127X",
+                test_invalid_frequencies_hz=(888888,),
+                dio_gpio_mappings=("DIO0:WPi27", "DIO5:WPi26"),
+                antenna_type=None,
+                antenna_gain_db=None,
+            ),
+        ]
+        scheduler = Scheduler()
+        await mm.load_from_config(radio_configs, scheduler)
+        # 27 and 26 were parsed out of the 'WPi' prefix mappings.
+        assert 27 in scheduler.interrupt_bridge._interrupt_map
+        assert 26 in scheduler.interrupt_bridge._interrupt_map
+        # Module loaded successfully (no ValueError raised).
+        assert len(mm.modules) == 1
+        assert any("rolled back" in msg.lower() for msg in caplog.messages) is False
+
+    @pytest.mark.asyncio
     async def test_load_failure_rolls_back(
         self, caplog: pytest.LogCaptureFixture,
     ) -> None:

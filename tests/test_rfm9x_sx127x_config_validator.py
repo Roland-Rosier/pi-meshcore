@@ -186,6 +186,53 @@ class TestValidateModuleConfig:
         )
         assert validate_module_config(module) is True
 
+    def test_gpio_mapping_accepts_wpi_prefix(self) -> None:
+        """PLAN-21 FIX (Issue 3): a DIO GPIO mapping with the 'WPi' prefix
+        (e.g. ``DIO0:WPi27``) passes validation, as does a plain ``DIO0:GPIO5``,
+        while a genuinely invalid mapping (``DIO0:foo``) still fails."""
+        wpi_device: list[DeviceModuleAttachment] = [
+            DeviceModuleAttachment(
+                device_name="RFM98W",
+                spi_device_id=0,
+                ce_number=1,
+                dio_gpio_mappings=["DIO0:WPi27", "DIO5:WPi26"],
+            ),
+        ]
+        wpi_module: ModuleConfig = ModuleConfig(
+            module_name="LoRa Pi 434/868",
+            devices=wpi_device,
+        )
+        assert validate_module_config(wpi_module) is True
+
+        gpio_device: list[DeviceModuleAttachment] = [
+            DeviceModuleAttachment(
+                device_name="RFM95W",
+                spi_device_id=0,
+                ce_number=0,
+                dio_gpio_mappings=["DIO0:GPIO5"],
+            ),
+        ]
+        gpio_module: ModuleConfig = ModuleConfig(
+            module_name="LoRa Pi 434/868",
+            devices=gpio_device,
+        )
+        assert validate_module_config(gpio_module) is True
+
+        invalid_device: list[DeviceModuleAttachment] = [
+            DeviceModuleAttachment(
+                device_name="RFM95W",
+                spi_device_id=0,
+                ce_number=0,
+                dio_gpio_mappings=["DIO0:foo"],
+            ),
+        ]
+        invalid_module: ModuleConfig = ModuleConfig(
+            module_name="LoRa Pi 434/868",
+            devices=invalid_device,
+        )
+        with pytest.raises(_VALIDATION_ERRORS):
+            validate_module_config(invalid_module)
+
 
 class TestValidateAssemblyConfig:
     """Tests for validate_assembly_config function."""

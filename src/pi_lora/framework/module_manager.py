@@ -157,6 +157,9 @@ class ModuleManager:
                             )
                         gpio_str = parts[1]
                         matched_prefix: str | None = None
+                        # PLAN-21 FIX (Issue 3 / KNOWN_DEFECTs §30.9, §32.7): accept both GPIO and WPi
+                        # prefixes. Validator (rfm9x_sx127x_config_validator.py) regex aligned to
+                        # "^DIO[0-5]:(GPIO|WPi)\d+$" so accepted prefix is never rejected downstream.
                         for prefix in ("GPIO", "WPi"):
                             if gpio_str.startswith(prefix):
                                 matched_prefix = prefix

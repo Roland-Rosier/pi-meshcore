@@ -36,7 +36,13 @@ class SpiBus(Protocol):
     configuration loss. Configure properties only after `open()` succeeds.
 
     Property Getters: return safe defaults (0/False) when the bus is unopened.
+
+    Methods (`xfer2`, `close`, etc.): raise `RuntimeError` if called before
+    `open()` (message: "SPI bus not opened. Call open() first.").
     """
+    # PLAN-21 FIX (Issue 5 / KNOWN_DEFECTs §30.5, §32.3): methods (`xfer2`, `close`,
+    # etc.) raise RuntimeError("SPI bus not opened. Call open() first.") if called
+    # before open().
     # PLAN-18 FIX (Issue C, H-2 anti-regression from Plan-20): all four property
     # setters (`max_speed_hz`, `mode`, `lsbfirst`, `no_cs`) raise RuntimeError when
     # the bus is unopened, preventing silent configuration loss. This is a
@@ -272,41 +278,38 @@ class RealSpiBus:
             ) from err
         self._spidev = spidev_instance  # Only assign on success — guarantees _spidev is None until fully opened
 
-    # PLAN-22 FIX (Item 4): close() now uses try/finally.
-    # Before: If spidev.close() raised, _spidev was not set to None, leaving
-    # bus in inconsistent state (OS handle closed but Python ref held). Next open()
-    # would fail. Now _spidev=None is guaranteed even on exception.
-    #
-    # PLAN-26 FIX (Finding 484): close() failure left _spidev set, so open() would
-    # raise "already open" even though close() had already been attempted. Now we
-    # always set _spidev = None in a finally block so the bus can be reopened.
-    # The original SpiBusError is still raised so callers know the close failed.
     def close(self) -> None:
         """Close the SPI bus.
 
         On success, _spidev is set to None. If spidev.close() raises, the bus is
-        left in an indeterminate state; _spidev is set to None to allow reopening,
-        and SpiBusError is raised chained to the failure so callers are informed.
+        left in an indeterminate state; _spidev is preserved so the caller can
+        retry close(). The OS may have already closed the FD (EBADF on retry),
+        or the FD may still be open (retry succeeds). Either way, preserving
+        the reference allows the caller to reach a known state.
+
+        Raises:
+            SpiBusError: If the underlying spidev.close() fails. The original
+                exception is chained as __cause__. Caller may retry close() to
+                determine if the FD was already closed by the kernel (EBADF)
+                or is still open (retry succeeds).
         """
         if self._spidev is not None:
-            close_err: Exception | None = None
             try:
                 self._spidev.close()
             except Exception as err:
-                close_err = err
                 logger.error(
-                    "Failed to close SPI bus %d.%d: %s. Handle reference cleared to allow reopen.",
+                    "Failed to close SPI bus %d.%d: %s. Handle reference NOT cleared to prevent FD leak.",
                     self.bus_number, self.device_number, err
                 )
-            finally:
-                # PLAN-26 FIX (Finding 484): Always clear _spidev so open() can succeed
-                # after a failed close. The OS handle may be closed or leaked, but we
-                # can't keep the Python reference if close() failed.
-                self._spidev = None
-            if close_err is not None:
                 raise SpiBusError(
-                    f"Failed to close SPI bus {self.bus_number}.{self.device_number}: {close_err}"
-                ) from close_err
+                    f"SPI bus close failed: {err}"
+                ) from err
+            else:
+                # PLAN-21 FIX (Issue 2 / KNOWN_DEFECTs §30.3, §32.1, §33.1):
+                # Only clear _spidev on SUCCESSFUL close. Preserve the reference
+                # on failure so the caller can retry close(); clearing it here on
+                # failure would leak the OS file descriptor (EBADF / still-open).
+                self._spidev = None
 
     async def _xfer2_with_lock(self, lock: SpiLock, data: list[int]) -> list[int]:
         """Execute xfer2 inside lock with timeout.

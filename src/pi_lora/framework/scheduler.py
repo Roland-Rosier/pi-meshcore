@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 
 from .events import EventType, InterruptEvent, ModuleEvent, TimerEvent
 
+# PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): single module-level logger,
+# reused by every method. Ban inline logging.getLogger(__name__) inside methods.
+logger = logging.getLogger(__name__)
+
 
 class TimerScheduler:
     """One async task per module that posts TIMER events at intervals."""
@@ -257,7 +261,8 @@ class TimerScheduler:
             )
         except Exception as exc:
             self._failure_counts[module] = self._failure_counts.get(module, 0) + 1
-            logging.getLogger(__name__).error(
+            # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+            logger.error(
                 "TimerScheduler: failed to put TIMER event for module %s: %s",
                 module,
                 exc,
@@ -354,8 +359,12 @@ class IdlePacer:
                     if count > 5:  # Cap at 5 failures before backoff engages
                         delay = min(0.1 * (2 ** (count - 5)), 60.0)
                         self._backoff_until[module_id] = now + delay
-                    logging.getLogger(__name__).warning(
-                        f"IdlePacer queue full for module {module_id}, backoff={delay}s"
+                    # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level
+                    # logger + lazy %s formatting (canonical), not an f-string.
+                    logger.warning(
+                        "IdlePacer queue full for module %s, backoff=%s",
+                        module_id,
+                        delay,
                     )
             # PLAN-14 NOTE (KNOWN_DEFECTs §3.11): Timer drift is a known limitation.
             # The idle task sleeps min_interval then iterates all modules sequentially.
@@ -493,7 +502,8 @@ class InterruptBridge:
 
     def register_interrupt(self, gpio_pin: int, module: Rfm9xSx127xModule) -> None:
         if gpio_pin in self._interrupt_map:
-            logging.getLogger(__name__).warning(
+            # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+            logger.warning(
                 "Duplicate GPIO pin %d already mapped to a module; "
                 "this registration overwrites the previous mapping.",
                 gpio_pin,
@@ -532,7 +542,8 @@ class InterruptBridge:
                     pass  # Race: queue emptied between full and get; just drop new
                 except queue.Full:
                     pass  # Queue still full after get; newest dropped. Bounded, no corruption.
-                logging.getLogger(__name__).warning(
+                # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+                logger.warning(
                     "Interrupt queue full (maxsize=%d); dropped oldest interrupt "
                     "for GPIO %d to make room for newest. Malicious/buggy GPIO driver?",
                     self._max_queue_size,
@@ -540,7 +551,8 @@ class InterruptBridge:
                 )
             # Monitoring threshold check inside lock for consistency (Fix 9).
             if self._trigger_queue.qsize() >= self._monitor_queue_depth_threshold:
-                logging.getLogger(__name__).warning(
+                # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+                logger.warning(
                     "Interrupt queue depth %d reached monitoring threshold %d; "
                     "abnormal interrupt rate detected (GPIO %d).",
                     self._trigger_queue.qsize(),
@@ -672,7 +684,8 @@ class InterruptBridge:
             gpio_pin = await self._async_trigger_queue.get()
             module = self._interrupt_map.get(gpio_pin)
             if module is None:
-                logging.getLogger(__name__).warning(
+                # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+                logger.warning(
                     "Unknown GPIO pin %d has no registered module; interrupt ignored.",
                     gpio_pin,
                 )
@@ -704,7 +717,8 @@ class InterruptBridge:
                         continue
 
                     # Log the failure
-                    logging.getLogger(__name__).error(
+                    # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+                    logger.error(
                         "InterruptBridge: failed to put INTERRUPT event for GPIO %d: %s (failure #%d)",
                         gpio_pin, exc, fc,
                     )

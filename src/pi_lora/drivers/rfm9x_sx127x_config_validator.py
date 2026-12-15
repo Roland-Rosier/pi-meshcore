@@ -153,7 +153,11 @@ def validate_module_config(module: ModuleConfig) -> bool:
     if not module.devices:
         errors.append("Module devices list must be non-empty.")
 
-    dio_pattern: str = r"^DIO[0-5]:GPIO\d+$"
+    # PLAN-21 FIX (Issue 3 / KNOWN_DEFECTs §30.9, §32.7): accept both GPIO and WPi
+    # prefixes. Runtime parser (ModuleManager.load_from_config) iterates ("GPIO", "WPi")
+    # and accepts both; the validator regex must align so an accepted prefix is never
+    # rejected. dio_pattern: str = r"^DIO[0-5]:(GPIO|WPi)\d+$"
+    dio_pattern: str = r"^DIO[0-5]:(GPIO|WPi)\d+$"
 
     for attachment in module.devices:
         if not attachment.device_name or not attachment.device_name.strip():
@@ -178,7 +182,7 @@ def validate_module_config(module: ModuleConfig) -> bool:
                 if not re.match(dio_pattern, mapping):
                     errors.append(
                         f"Module '{module.module_name}': device '{attachment.device_name}' "
-                        f"invalid DIO GPIO mapping: '{mapping}'. Expected 'DIOx:GPIOy'."
+                        f"invalid DIO GPIO mapping: '{mapping}'. Expected 'DIOx:GPIOy' or 'DIOx:WPiY'."
                     )
 
     if errors:

@@ -41,7 +41,14 @@ class SpiBusFactory(Protocol):
 
         Returns:
             An unopened SpiBus implementation.
+
+        Raises:
+            RuntimeError: If any method is called on the returned bus before
+            ``open()`` is called (message: "SPI bus not opened. Call open() first.").
         """
+        # PLAN-21 FIX (Issue 5 / KNOWN_DEFECTs §30.5, §32.3): the factory contract
+        # documents that calling any method on the returned bus before open() raises
+        # RuntimeError("SPI bus not opened. Call open() first.").
 
 
 class RealSpiBusFactory:
@@ -66,7 +73,14 @@ class RealSpiBusFactory:
 
         Returns:
             An unopened RealSpiBus instance.
+
+        Raises:
+            RuntimeError: If any method is called on the returned bus before
+            ``open()`` is called (message: "SPI bus not opened. Call open() first.").
         """
+        # PLAN-21 FIX (Issue 5 / KNOWN_DEFECTs §30.5, §32.3): the factory contract
+        # documents that calling any method on the returned bus before open() raises
+        # RuntimeError("SPI bus not opened. Call open() first.").
         from .bus import RealSpiBus
 
         return RealSpiBus(

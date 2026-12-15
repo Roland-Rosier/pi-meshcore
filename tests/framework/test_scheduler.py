@@ -289,12 +289,11 @@ class TestTimerScheduler:
             if len(recorded) >= 3:
                 ts._running = False
 
-        with patch("logging.getLogger") as mock_get_logger, patch(
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
             "asyncio.sleep", side_effect=fake_sleep
         ):
             await ts._timer_task(module, 0)
 
-        mock_logger = mock_get_logger.return_value
         assert mock_logger.error.called
         # First put failed -> backoff min(2 ** 1, 60) == 2.0s, then recovered.
         assert recorded[0] == 2.0
@@ -465,12 +464,11 @@ class TestIdlePacer:
         pacer = IdlePacer(min_interval=0.01)
         pacer.set_idle_enabled(module, True)
         await pacer.start()
-        with patch("logging.getLogger") as mock_get_logger, pytest.raises(
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger, pytest.raises(
             asyncio.TimeoutError
         ) as timeout_info:
             await asyncio.wait_for(pacer._idle_task(), timeout=0.2)
         assert isinstance(timeout_info.value, asyncio.TimeoutError)
-        mock_logger = mock_get_logger.return_value
         # Plan-18 §5.5: a QueueFull put failure is logged as a warning (with
         # exponential backoff), not an error, and the idle task survives it.
         assert mock_logger.warning.called
@@ -569,12 +567,11 @@ class TestIdlePacer:
             if len(recorded) >= 8:
                 pacer._running = False
 
-        with patch("logging.getLogger") as mock_get_logger, patch(
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
             "asyncio.sleep", side_effect=fake_sleep
         ):
             await pacer._idle_task()
 
-        mock_logger = mock_get_logger.return_value
         assert mock_logger.warning.called
 
         # Failure count exceeded 5 -> backoff engaged.
@@ -582,16 +579,88 @@ class TestIdlePacer:
         # Backoff delay for the 6th failure: min(0.1 * 2**(6-5), 60) == 0.2s.
         assert pacer._backoff_until.get(id(module)) is not None
 
-        warning_texts = [
-            call.args[0] for call in mock_logger.warning.call_args_list if call.args
+        warning_delays = [
+            call.args[2] for call in mock_logger.warning.call_args_list if call.args
         ]
-        # Counts 1-5 log with no backoff (0.0s); count 6 engages backoff (0.2s).
-        assert any("backoff=0.0s" in text for text in warning_texts)
-        assert any("backoff=0.2s" in text for text in warning_texts)
+        # Counts 1-5 log with no backoff (delay=0.0); count 6 engages backoff (delay=0.2).
+        # Issue 4 canonical fix: lazy %s formatting passes the float delay as args[2],
+        # so assert on the delivered delay values directly (not the format string).
+        assert 0.0 in warning_delays
+        assert 0.2 in warning_delays
 
         # Spamming stopped after backoff engaged: put() called exactly 6 times
         # (counts 1-6); iterations 7-8 were skipped while inside _backoff_until.
         assert module.event_queue.put_calls == 6
+
+    @pytest.mark.asyncio
+    async def test_idle_pacer_logging_uses_lazy_format(self) -> None:
+        # Issue 4 (Plan-21): the _idle_task warning uses the module-level logger
+        # with lazy %s formatting (canonical), not an f-string. Patch the
+        # already-bound module-level scheduler.logger directly (NOT
+        # logging.getLogger, which only affects future factory calls and would
+        # not replace the module-level logger object used by the code). Drive the
+        # QueueFull path and assert the format string retains %s placeholders
+        # while the module id / delay are passed as separate positional args.
+        class _AlwaysFullQueue:
+            def __init__(self) -> None:
+                self.put_calls: int = 0
+
+            async def put(self, item: object) -> None:
+                self.put_calls += 1
+                raise asyncio.QueueFull()
+
+            async def get(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+        module = MagicMock()
+        module.event_queue = _AlwaysFullQueue()
+
+        pacer = IdlePacer(min_interval=0.01)
+        pacer.set_idle_enabled(module, True)
+        pacer._running = True
+
+        recorded: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            recorded.append(seconds)
+            if len(recorded) >= 6:
+                pacer._running = False
+
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
+            "asyncio.sleep", side_effect=fake_sleep
+        ):
+            await pacer._idle_task()
+
+        assert mock_logger.warning.called, (
+            "Issue 4: a QueueFull put failure must be reported via logger.warning"
+        )
+
+        warning_calls = [
+            call for call in mock_logger.warning.call_args_list if call.args
+        ]
+        assert warning_calls
+
+        canonical = "IdlePacer queue full for module %s, backoff=%s"
+        for call in warning_calls:
+            format_string = call.args[0]
+            # Canonical Issue 4 fix: lazy %s formatting, not a pre-interpolated
+            # f-string. The format string must retain its %s placeholders.
+            assert "%s" in format_string
+            assert format_string == canonical
+            # Values are passed as separate positional args, not interpolated
+            # into the format string.
+            assert call.args[1] == id(module)
+            assert isinstance(call.args[2], float)
+            # An f-string would embed the module id / delay text inside the
+            # format string; neither pre-interpolated value must be present.
+            assert str(id(module)) not in format_string
+            assert "backoff=0.0" not in format_string
+            assert "backoff=0.2" not in format_string
+
+        # Counts 1-5 log with delay 0.0; count 6 engages backoff at 0.2s.
+        delays = [call.args[2] for call in warning_calls]
+        assert 0.0 in delays
+        assert 0.2 in delays
 
     @pytest.mark.asyncio
     async def test_idle_pacer_backoff_efficiency(self) -> None:
@@ -683,11 +752,10 @@ class TestInterruptBridge:
     def test_interrupt_bridge_monitoring_threshold_logs(self) -> None:
         bridge = InterruptBridge(monitor_queue_depth_threshold=2)
         assert bridge._trigger_queue.maxsize == 10000
-        with patch("logging.getLogger") as mock_get_logger:
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger:
             bridge.trigger_interrupt(25)
             bridge.trigger_interrupt(26)
             bridge.trigger_interrupt(27)
-            mock_logger = mock_get_logger.return_value
             assert mock_logger.warning.called
             args = mock_logger.warning.call_args.args
             assert args[0] == (
@@ -913,12 +981,11 @@ class TestInterruptBridge:
         bridge.register_interrupt(25, module_a)
         bridge.register_interrupt(26, module_b)
         await bridge.start()
-        with patch("logging.getLogger") as mock_get_logger:
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger:
             bridge.trigger_interrupt(25)
             bridge.trigger_interrupt(26)
             bridge.trigger_interrupt(26)
             await asyncio.sleep(0.1)
-            mock_logger = mock_get_logger.return_value
             assert mock_logger.error.called
             args = mock_logger.error.call_args.args
             assert args[1] == 25
