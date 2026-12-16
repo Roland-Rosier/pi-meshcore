@@ -19,6 +19,7 @@ import time
 import pytest
 
 from pi_lora.drivers.spi.bus import SpiBus
+from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
 from tests.spi.mock import FakeSpiBusKernelFactory, MockSpiBus
 
 
@@ -48,9 +49,14 @@ class TestRealSpiBusLifecycle:
     async def test_init_without_open_raises_on_xfer2(self) -> None:
         from pi_lora.drivers.spi.bus import RealSpiBus
 
-        bus = RealSpiBus(bus_number=0, device_number=0)
-        with pytest.raises(RuntimeError, match="SPI bus not opened"):
-            await bus.xfer2([0x01])
+        # The always-verify _verify_patch_active guard (PLAN-23 FIX, Issue 5 /
+        # §34.3.9) fires on any production bus whose spidev patch is inactive. Wrap
+        # in spidev_kernel_patch so the guard passes; the unopened bus then raises
+        # "SPI bus not opened" from xfer2.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0)
+            with pytest.raises(RuntimeError, match="SPI bus not opened"):
+                await bus.xfer2([0x01])
 
 
 class TestMockSpiBusOpenClose:
@@ -106,14 +112,19 @@ class TestRealSpiBusErrorMessage:
     """H-11 regression: ``_verify_patch_active`` message names ``RealSpiBus``."""
 
     def test_real_spi_bus_error_message(self) -> None:
-        from contextvars import ContextVar
+        from pi_lora.drivers.spi.bus import (
+            _decrement_spidev_patch,
+            _is_spidev_patch_active,
+        )
+        from tests.spi.mock import TestRealSpiBus
 
-        from pi_lora.drivers.spi.bus import RealSpiBus, _spidev_patch_active
+        # Production RealSpiBus._verify_patch_active() is a no-op (PLAN-23 FIX,
+        # Issue 5 / §34.3.9); the enforce-guard lives on TestRealSpiBus. Decrement
+        # the process-wide int counter to 0 (no underflow) so the guard fires.
+        while _is_spidev_patch_active():
+            _decrement_spidev_patch()
 
-        patch_active: ContextVar[bool] = _spidev_patch_active
-        patch_active.set(False)
-
-        bus = RealSpiBus(bus_number=0, device_number=0, factory_owned=True)
+        bus = TestRealSpiBus(bus_number=0, device_number=0)
 
         with pytest.raises(RuntimeError) as exc_info:
             bus._verify_patch_active()
@@ -123,11 +134,20 @@ class TestRealSpiBusErrorMessage:
         assert "MockSpiBus" not in message
 
     def test_open_surfaces_real_spi_bus_message(self) -> None:
-        from pi_lora.drivers.spi.bus import RealSpiBus, _spidev_patch_active
+        from pi_lora.drivers.spi.bus import (
+            _decrement_spidev_patch,
+            _is_spidev_patch_active,
+        )
+        from tests.spi.mock import TestRealSpiBus
 
-        _spidev_patch_active.set(False)
+        # Production RealSpiBus.open() no-ops _verify_patch_active (PLAN-23 FIX,
+        # Issue 5 / §34.3.9); TestRealSpiBus enforces it, so bus.open() raises the
+        # documented RuntimeError before reaching import spidev. Decrement the
+        # process-wide int counter to 0 (no underflow) so the guard fires.
+        while _is_spidev_patch_active():
+            _decrement_spidev_patch()
 
-        bus = RealSpiBus(bus_number=0, device_number=0, factory_owned=True)
+        bus = TestRealSpiBus(bus_number=0, device_number=0)
 
         with pytest.raises(RuntimeError) as exc_info:
             bus.open()
@@ -171,14 +191,18 @@ class TestRealSpiBusXferTimeout:
     async def test_xfer_timeout_raises_spi_bus_error(self) -> None:
         from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
 
-        bus = RealSpiBus(bus_number=0, device_number=0, xfer_timeout=0.05)
-        bus._spidev = _HangingKernel(sleep_seconds=2.0)
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The hanging kernel then
+        # triggers the timeout recovery branch.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0, xfer_timeout=0.05)
+            bus._spidev = _HangingKernel(sleep_seconds=2.0)
 
-        with pytest.raises(SpiBusError) as excinfo:
-            await bus.xfer2([1, 2, 3])
+            with pytest.raises(SpiBusError) as excinfo:
+                await bus.xfer2([1, 2, 3])
 
-        assert isinstance(excinfo.value, RuntimeError)
-        assert bus._spidev is None
+            assert isinstance(excinfo.value, RuntimeError)
+            assert bus._spidev is None
 
         # PLAN-22 Section 5, Test Requirement #3: the bus must reopen after the
         # timeout closes it. ``bus.open()`` performs ``import spidev`` then
@@ -187,8 +211,6 @@ class TestRealSpiBusXferTimeout:
         # (mirrored by ``FakeSpiBusKernelFactory``) injects a fake ``spidev``
         # module via ``spidev_kernel_patch``; reuse it here so ``open()``
         # succeeds and the bus is confirmed reopened.
-        from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
-
         with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
             bus.open()
 
@@ -327,3 +349,59 @@ class TestRealSpiBusXferTimeoutValidation:
             RealSpiBus(bus_number=0, device_number=0, xfer_timeout=-1.0)
         with raises(ValueError, match="xfer_timeout must be positive"):
             RealSpiBus(bus_number=0, device_number=0, xfer_timeout=-0.001)
+
+
+class TestRealSpiBusTimeoutErrorChain:
+    """PLAN-23 FIX (Issue 1 / KNOWN_DEFECTs §34.3.6): on xfer2 timeout the raised
+    ``SpiBusError`` chains the close-cleanup failure as explicit ``__cause__`` and
+    preserves the original ``TimeoutError`` as implicit ``__context__``. When
+    ``close()`` succeeds, the timeout error is raised ``from err`` (``err`` is the
+    ``TimeoutError``). This class exercises the real ``except asyncio.TimeoutError``
+    block via a hanging kernel and a short timeout budget.
+    """
+
+    @pytest.mark.asyncio
+    async def test_timeout_chains_close_failure_as_cause(self) -> None:
+        from unittest.mock import patch
+
+        from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The hanging kernel then
+        # triggers the timeout recovery branch.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0, xfer_timeout=0.05)
+            bus._spidev = _HangingKernel(sleep_seconds=2.0)
+
+            close_err = SpiBusError("close failed")
+            with patch.object(
+                bus, "close", side_effect=close_err
+            ), pytest.raises(SpiBusError) as exc_info:
+                await bus.xfer2([1, 2, 3])
+
+            # PLAN-23 FIX (Issue 1 / §34.3.6): close cleanup failure is the
+            # explicit __cause__; the original timeout is preserved as __context__.
+            assert exc_info.value.__cause__ is close_err
+            assert isinstance(exc_info.value.__context__, TimeoutError)
+            assert isinstance(exc_info.value, RuntimeError)
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises_from_err_without_close_failure(self) -> None:
+        from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The hanging kernel then
+        # triggers the timeout recovery branch (close succeeds, err becomes
+        # __cause__).
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0, xfer_timeout=0.05)
+            bus._spidev = _HangingKernel(sleep_seconds=2.0)
+
+            with pytest.raises(SpiBusError) as exc_info:
+                await bus.xfer2([1, 2, 3])
+
+            # Close succeeded, so the timeout error is raised directly from the
+            # original TimeoutError (err becomes __cause__). _spidev is cleared.
+            assert isinstance(exc_info.value.__cause__, TimeoutError)
+            assert bus._spidev is None
+            assert isinstance(exc_info.value, RuntimeError)

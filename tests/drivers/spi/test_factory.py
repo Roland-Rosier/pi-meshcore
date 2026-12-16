@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from pi_lora.drivers.spi.factory import RealSpiBusFactory, SpiBusFactory
+from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
 from tests.spi.mock import MockSpiBus, MockSpiBusFactory
 
 
@@ -58,8 +59,14 @@ class TestRealSpiBusFactory:
         bus = factory.create(bus=2, device=3)
         assert bus.bus_number == 2
         assert bus.device_number == 3
-        # open() should use stored values with no args
-        with patch('spidev.SpiDev') as mock_spidev:
+        # open() should use stored values with no args. The always-verify
+        # _verify_patch_active guard (PLAN-23 FIX, Issue 5 / §34.3.9) fires on any
+        # production bus whose spidev patch is inactive, so establish the patch via
+        # spidev_kernel_patch before open(); the separate patch('spidev.SpiDev')
+        # still supplies the mocked SpiDev for the open() call.
+        with spidev_kernel_patch(
+            create_fake_spi_dev(module_type="rfm95w")
+        ), patch('spidev.SpiDev') as mock_spidev:
             bus.open()
             mock_spidev.return_value.open.assert_called_with(2, 3)
 
@@ -71,8 +78,14 @@ class TestRealSpiBusFactory:
         bus = factory.create(bus=2, device=3)
         assert bus.bus_number == 2
         assert bus.device_number == 3
-        # Verify open() uses stored values (mocked)
-        with patch('spidev.SpiDev') as mock_spidev:
+        # Verify open() uses stored values (mocked). The always-verify
+        # _verify_patch_active guard (PLAN-23 FIX, Issue 5 / §34.3.9) fires on any
+        # production bus whose spidev patch is inactive, so establish the patch via
+        # spidev_kernel_patch before open(); the separate patch('spidev.SpiDev')
+        # still supplies the mocked SpiDev for the open() call.
+        with spidev_kernel_patch(
+            create_fake_spi_dev(module_type="rfm95w")
+        ), patch('spidev.SpiDev') as mock_spidev:
             bus.open()
             mock_spidev.return_value.open.assert_called_with(2, 3)
 

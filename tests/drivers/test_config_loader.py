@@ -257,3 +257,46 @@ def test_config_loader_importlib_resources_default_path() -> None:
     config: Rfm9xSx127xConfig = _loader.load_config()
     assert isinstance(config, Rfm9xSx127xConfig)
     assert _device_name(config, "rfm95") == "RFM95"
+
+
+def test_config_loader_invalid_config_raises_validation_error() -> None:
+    """Invalid config raises pydantic.ValidationError (Issue 3 / KNOWN_DEFECTs §34.3.1).
+
+    A dict with a non-positive frequency violates the DeviceConfig ``gt=0`` bound,
+    so ``model_validate`` raises ``ValidationError``. The loader import of
+    ``ValidationError`` must be present so this catch is not a ``NameError``.
+    """
+    from pydantic import ValidationError
+
+    invalid_yaml: str = (
+        "devices:\n"
+        "  rfm95:\n"
+        "    name: \"rfm95\"\n"
+        "    min_radio_freq_hz: 0\n"
+        "    max_radio_freq_hz: 915000000\n"
+        "families:\n"
+        "  rfm9x:\n"
+        "    family_name: \"rfm9x\"\n"
+        "    devices:\n"
+        "      - \"rfm95\"\n"
+        "    exclusions:\n"
+        "      - device_name: \"rfm95\"\n"
+        "        test_invalid_freq_hz: 434000000\n"
+        "modules:\n"
+        "  lora_pi_434_868:\n"
+        "    module_name: \"lora_pi_434_868\"\n"
+        "    devices:\n"
+        "      - device_name: \"rfm95\"\n"
+        "        spi_device_id: 0\n"
+        "        ce_number: 0\n"
+    )
+    invalid_path: Path = Path("/tmp/sandbox/config_loader_invalid.yaml")
+    with suppress(OSError):
+        invalid_path.write_text(invalid_yaml)
+
+    try:
+        with pytest.raises(ValidationError):
+            _loader.load_config(config_path=invalid_path)
+    finally:
+        with suppress(OSError):
+            invalid_path.unlink()

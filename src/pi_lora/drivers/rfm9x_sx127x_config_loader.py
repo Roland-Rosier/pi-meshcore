@@ -19,6 +19,8 @@ from __future__ import annotations
 import importlib.resources
 from pathlib import Path
 
+# PLAN-23 FIX (Issue 3 / KNOWN_DEFECTs §34.3.1, §34.3.2): add ValidationError import for docstring contract. Without it, any except ValidationError would fail with NameError.
+from pydantic import ValidationError  # noqa: F401 (referenced only in docstrings)
 from ruamel.yaml import YAML
 
 from pi_lora.drivers.rfm9x_sx127x_config_model import (

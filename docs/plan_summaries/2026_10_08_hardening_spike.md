@@ -61,6 +61,7 @@ The plans evolved from critical architectural fixes through incremental hardenin
 | **plan-36** | 2026-11-16 | 13 HIGH from code_review-35.1 | _entry_points.py, check_hardware.py, config.py, test.py, factory.py, locks.py, application.py, command_bus.py, module_manager.py, scheduler.py, fakes.py |
 | **plan-37** | 2026-11-17 | 4 actionable + 3 pre-existing from code_review-36.1 | application.py, scheduler.py, check_hardware.py, lora_detection.py |
 | **plan-38** | 2026-11-17 | 8 CRITICAL/HIGH from code_review-37.2 | lazy_async_lock.py, application.py, module_manager.py, scheduler.py, mock.py, lora_detection.py |
+| **plan-23** | 2026-12-15 | 5 highest-priority MEDIUM issues from code_review-27.2 §34 (Issue 6 setup_logging extra) — MEDIUM issue sprint | bus.py, config_loader.py, factory.py, tests/fakes.py, tests/spi/mock.py, tests/drivers/spi/test_bus.py, KNOWN_DEFECTS.md, docs/ |
 
 ---
 
@@ -191,6 +192,19 @@ The spike included phased changes within plan-4:
 - **Plan-26**: Add concurrency tests + negative tests
 - **Plan-28**: Add `test_lazy_async_lock.py` concurrency suite
 - **Plan-29**: Add negative test for direct context manager usage
+
+### MEDIUM Issue Sprint (Plan-23, 2026-12-15)
+
+Distinct from the 2026-11-06 plan-23 in the earlier spike. Five highest-priority MEDIUM issues from `code_review-27.2` §34, plus an extra CLI fix (Issue 6):
+
+- **Issue 1** (§34.3.6) — SPI `xfer2` timeout error chaining: close-cleanup failure as explicit `__cause__`, original `TimeoutError` preserved as `__context__` (`docs/patterns/exception_handling.md` Pattern 5). `bus.py`.
+- **Issue 2** (§34.3.7) — `_spidev_patch_active` `contextvars.ContextVar[int]` → module-level int counter + `threading.Lock` for process-wide patch state (matches process-scoped `spidev_kernel_patch`). `bus.py`, `tests/fakes.py`, `tests/drivers/spi/test_spidev_patch_contextvar.py`.
+- **Issue 3** (§34.3.1/§34.3.2) — `from pydantic import ValidationError` import for `Raises:` docstring contract. `config_loader.py`.
+- **Issue 4** (§34.3.5) — `Raises: RuntimeError` on all 4 `SpiBus` protocol setter docstrings. `bus.py`.
+- **Issue 5** (§34.3.9) — `factory_owned` removed from production `RealSpiBus`; test-only `TestRealSpiBus` subclass in `tests/spi/mock.py` enforces the patch guard (test/production separation). `bus.py`, `factory.py`, `tests/spi/mock.py`.
+- **Issue 6** (§5.5/§8.7/§10.5.22) — `setup_logging()` moved off `main.py` module level into `_entry_points.py` `_run_app()`. `cli/main.py`, `cli/_entry_points.py`.
+
+All 5 §34.3.x entries marked `✅ FIXED (Plan-23)` in `KNOWN_DEFECTS.md`; validation gates (mypy --strict, ruff, pytest, semgrep) pass clean.
 
 ### Documentation & Anti-Regression (All plans)
 - Inline code comments at each fix site

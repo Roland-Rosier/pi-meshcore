@@ -20,7 +20,9 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from pi_lora.drivers.spi.bus import RealSpiBus, SpiBus
+    from pi_lora.drivers.spi.bus import SpiBus
+
+from pi_lora.drivers.spi.bus import RealSpiBus, _is_spidev_patch_active
 
 
 class MockSpiBus:
@@ -201,6 +203,46 @@ class MockSpiBusFactory:
         return mock_bus
 
 
+class TestRealSpiBus(RealSpiBus):
+    """Test-only subclass of :class:`RealSpiBus`.
+
+    :class:`FakeSpiBusKernelFactory.create_bus` yields a bus whose ``_spidev``
+    is a fake kernel installed through :func:`spidev_kernel_patch`. This subclass
+    enforces the kernel-patch guard (production :class:`RealSpiBus` no-ops it):
+    after the context-manager block exits the bus is closed (``_spidev`` is
+    ``None``) and the patch is deactivated, so a retained bus reference whose
+    :meth:`open` / :meth:`xfer2` is then called raises :class:`RuntimeError`
+    instead of a mysterious ``import spidev`` failure.
+
+    # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): TestRealSpiBus enforces the
+    # test-only patch guard; production RealSpiBus no-ops it
+    # (src/pi_lora/drivers/spi/bus.py). Inverted from the plan-23 Issue-5 text,
+    # which said test no-op and production always-verify.
+    """
+
+    def _verify_patch_active(self) -> None:
+        """Enforce the spidev kernel-patch guard for test buses.
+
+        Test buses simulate hardware via a process-global
+        ``sys.modules["spidev"]`` swap (see :func:`spidev_kernel_patch`). After
+        the context-manager block exits, the bus is closed (``_spidev`` is
+        ``None``) and the patch is deactivated, so a retained bus reference whose
+        :meth:`open` / :meth:`xfer2` is then called must raise
+        :class:`RuntimeError` instead of a spurious ``import spidev`` failure.
+        """
+
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): TestRealSpiBus enforces
+        # the test-only patch guard; production RealSpiBus no-ops it.
+        if self._spidev is None and not _is_spidev_patch_active():
+            raise RuntimeError(
+                "RealSpiBus operation failed: the spidev kernel patch is no longer "
+                "active. This happens when you retain a bus reference after the "
+                "FakeSpiBusKernelFactory.create_bus() context manager exits. "
+                "Fix: do not store the bus outside the 'with' block, or restructure "
+                "the test to keep the context manager open for the bus's lifetime."
+            )
+
+
 def hardware_enabled() -> bool:
     """Return True when the ``PI_LORA_HARDWARE`` runtime flag is set to ``1``.
 
@@ -263,11 +305,16 @@ class FakeSpiBusKernelFactory:
             (the ``_spidev`` is nulled and the patch is removed). Do not retain the
             bus reference beyond the context manager.
         """
-        from pi_lora.drivers.spi.bus import RealSpiBus
         from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
 
-        bus_instance: RealSpiBus = RealSpiBus(
-            bus_number=bus, device_number=device, factory_owned=True
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): construct TestRealSpiBus
+        # (subclass of production RealSpiBus, defined in this module) instead of
+        # RealSpiBus(factory_owned=True). Production RealSpiBus no longer accepts
+        # factory_owned; the subclass bypasses the always-verify
+        # _verify_patch_active guard so the yielded bus stays valid inside the
+        # 'with' block without leaking factory_owned into production.
+        bus_instance: RealSpiBus = TestRealSpiBus(
+            bus_number=bus, device_number=device
         )
         fake_kernel = create_fake_spi_dev(module_type=module_type)
         with spidev_kernel_patch(fake_kernel):

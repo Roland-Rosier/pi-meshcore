@@ -27,7 +27,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError, _spidev_patch_active
+from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
 from tests.spi.mock import FakeSpiBusKernelFactory
 
 
@@ -77,40 +78,48 @@ class TestRealSpiBusTimeoutRecovery:
     @pytest.mark.asyncio
     async def test_spi_bus_timeout_resets_hardware(self) -> None:
         """On timeout, ``xfer2`` closes the bus and raises ``SpiBusError`` with no reopen."""
-        bus = RealSpiBus(bus_number=0, device_number=0)
-        bus._spidev = MagicMock()
-        bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The bus._spidev MagicMock then
+        # exercises the timeout recovery branch via the patched to_thread.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0)
+            bus._spidev = MagicMock()
+            bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
 
-        with patch.object(bus, "close") as mock_close, patch.object(
-            bus, "open"
-        ) as mock_open, patch("asyncio.to_thread", _fake_to_thread), pytest.raises(
-            SpiBusError
-        ):
-            await bus.xfer2([1, 2, 3])
+            with patch.object(bus, "close") as mock_close, patch.object(
+                bus, "open"
+            ) as mock_open, patch("asyncio.to_thread", _fake_to_thread), pytest.raises(
+                SpiBusError
+            ):
+                await bus.xfer2([1, 2, 3])
 
-        mock_close.assert_called_once()
-        mock_open.assert_not_called()
+            mock_close.assert_called_once()
+            mock_open.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_spi_bus_timeout_recovery_failure(self) -> None:
         """If ``close()`` fails, its ``RuntimeError`` propagates out of ``xfer2`` rather than the timeout."""
-        bus = RealSpiBus(bus_number=0, device_number=0)
-        bus._spidev = MagicMock()
-        bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The bus._spidev MagicMock then
+        # exercises the close-failure propagation branch.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0)
+            bus._spidev = MagicMock()
+            bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
 
-        with patch.object(bus, "close") as mock_close, patch.object(
-            bus, "open"
-        ) as mock_open:
-            mock_close.side_effect = RuntimeError("hardware reset failed")
+            with patch.object(bus, "close") as mock_close, patch.object(
+                bus, "open"
+            ) as mock_open:
+                mock_close.side_effect = RuntimeError("hardware reset failed")
 
-            with patch("asyncio.to_thread", _fake_to_thread), pytest.raises(
-                RuntimeError
-            ) as exc_info:
-                await bus.xfer2([1, 2, 3])
+                with patch(
+                    "asyncio.to_thread", _fake_to_thread
+                ), pytest.raises(RuntimeError) as exc_info:
+                    await bus.xfer2([1, 2, 3])
 
-        assert exc_info.value is not None
-        mock_close.assert_called_once()
-        mock_open.assert_not_called()
+            assert exc_info.value is not None
+            mock_close.assert_called_once()
+            mock_open.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_spi_bus_timeout_chains_original_error(self) -> None:
@@ -121,16 +130,20 @@ class TestRealSpiBusTimeoutRecovery:
         preserved on ``__cause__`` so debuggers see the real hang source instead
         of a bare ``SpiBusError`` raised with ``from None``.
         """
-        bus = RealSpiBus(bus_number=0, device_number=0)
-        bus._spidev = MagicMock()
-        bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
+        # Production RealSpiBus no-ops _verify_patch_active (PLAN-23 FIX, Issue 5 /
+        # §34.3.9); the guard passes. The bus._spidev MagicMock then
+        # exercises the timeout chain branch.
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0)
+            bus._spidev = MagicMock()
+            bus._spidev.xfer2 = MagicMock(return_value=[1, 2, 3])
 
-        with patch.object(bus, "close"), patch(
-            "asyncio.to_thread", _fake_to_thread
-        ), pytest.raises(SpiBusError) as exc_info:
-            await bus.xfer2([1, 2, 3])
+            with patch.object(bus, "close"), patch(
+                "asyncio.to_thread", _fake_to_thread
+            ), pytest.raises(SpiBusError) as exc_info:
+                await bus.xfer2([1, 2, 3])
 
-        assert isinstance(exc_info.value.__cause__, asyncio.TimeoutError)
+            assert isinstance(exc_info.value.__cause__, asyncio.TimeoutError)
 
 
 class TestRealSpiBusSetters:
@@ -151,16 +164,44 @@ class TestRealSpiBusSetters:
 
 
 class TestFactoryOwnedFlag:
-    """H-3 Fix: ``_factory_owned`` distinguishes factory buses from production."""
+    """Issue 5 / KNOWN_DEFECTs §34.3.9: negative test proving ``factory_owned``
+    does NOT exist in production :class:`RealSpiBus`.
 
-    def test_factory_owned_flag(self) -> None:
-        """``factory_owned=True`` sets the flag; the default bus leaves it False."""
-        factory_bus = RealSpiBus(
-            bus_number=0, device_number=0, factory_owned=True
-        )
-        assert factory_bus._factory_owned is True
-        production_bus = RealSpiBus(bus_number=0, device_number=0)
-        assert production_bus._factory_owned is False
+    The ``factory_owned`` parameter and ``_factory_owned`` field were test
+    infrastructure that leaked into the production class. This negative test pins
+    their absence (coding_culture.md negative-tests requirement).
+    """
+
+    def test_factory_owned_absent_from_production(self) -> None:
+        """``factory_owned`` / ``_factory_owned`` do NOT appear as *code* in
+        :class:`RealSpiBus` (negative test per coding_culture.md).
+
+        The anti-regression comments intentionally mention ``factory_owned`` to
+        document the removal, so the check parses the AST (which excludes
+        comments) and confirms the identifier is absent from constructor args and
+        attribute assignments. The constructor signature omits ``factory_owned``
+        and construction with it raises ``TypeError``.
+        """
+        import ast
+        import inspect
+
+        source: str = inspect.getsource(RealSpiBus)
+        tree: ast.AST = ast.parse(source)
+        code_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                code_names.add(node.id)
+            elif isinstance(node, ast.arg):
+                code_names.add(node.arg)
+            elif isinstance(node, ast.Attribute):
+                attr: str = getattr(node, "attr", "")
+                if attr:
+                    code_names.add(attr)
+        assert "factory_owned" not in code_names
+        assert "_factory_owned" not in code_names
+        # Production constructor no longer accepts factory_owned -> TypeError.
+        with pytest.raises(TypeError):
+            RealSpiBus(bus_number=0, device_number=0, factory_owned=True)
 
 
 class TestConstructorRequirements:
@@ -176,19 +217,38 @@ class TestConstructorRequirements:
 
 
 class TestVerifyPatchActive:
-    """H-8 Fix: ``_verify_patch_active`` keys on resolved bus/device, not defaults."""
+    """Issue 5 / KNOWN_DEFECTs §34.3.9: the enforce-guard lives on
+    :class:`TestRealSpiBus`, not on production :class:`RealSpiBus` (which no-ops
+    the test-only patch guard)."""
 
     def test_verify_patch_after_bus_device_resolve(self) -> None:
-        """A production bus with resolved bus/device passes the guard (no raise)."""
-        token: bool | None = _spidev_patch_active.set(False)
+        """TestRealSpiBus (no active spidev patch) raises via the enforce guard.
+
+        Production RealSpiBus no-ops the patch guard (PLAN-23 FIX, Issue 5 /
+        §34.3.9); TestRealSpiBus enforces it. With the process-wide counter at 0
+        the enforce guard raises ``RuntimeError``. ``factory_owned`` is gone.
+        """
+        from pi_lora.drivers.spi.bus import (
+            _decrement_spidev_patch,
+            _is_spidev_patch_active,
+        )
+        from tests.spi.mock import TestRealSpiBus
+
+        # Ensure the process-wide int counter is inactive (== 0); decrement safely
+        # to 0 (no underflow).
+        while _is_spidev_patch_active():
+            _decrement_spidev_patch()
         try:
-            bus = RealSpiBus(bus_number=5, device_number=3)
+            bus = TestRealSpiBus(bus_number=5, device_number=3)
             assert bus.bus_number == 5
             assert bus.device_number == 3
-            # Production bus (``factory_owned=False``): guard disabled, no raise.
-            bus._verify_patch_active()
+            # TestRealSpiBus enforces the test-only patch guard (Issue 5,
+            # KNOWN_DEFECTs §34.3.9); raises when the counter is 0.
+            with pytest.raises(RuntimeError):
+                bus._verify_patch_active()
         finally:
-            _spidev_patch_active.reset(token)
+            while _is_spidev_patch_active():
+                _decrement_spidev_patch()
 
 
 class TestRealSpiBusOpenResourceLeak:

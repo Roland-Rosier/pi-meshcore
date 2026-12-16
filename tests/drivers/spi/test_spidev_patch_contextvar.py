@@ -12,20 +12,25 @@
 # see the License for the specific language governing permissions and
 # limitations under the License.
 
-"""R-4 regression: ``_spidev_patch_active`` is a ContextVar.
+"""Issue 2 regression: ``_spidev_patch_active`` is a process-wide int counter.
 
-These tests prove the class-level ``bool`` flag (CR-8/Plan-11 debt) was
-replaced by a :class:`contextvars.ContextVar`, so the flag is isolated per
-async context (task) and per ``copy_context()`` block instead of being a
-globally shared attribute that leaks across instances and contexts.
+These tests prove the task-local :class:`contextvars.ContextVar` (KNOWN_DEFECTs
+§34.3.7) was replaced by a module-level ``int`` counter guarded by a
+``threading.Lock``, so the patch state is process-global — visible across async
+tasks in the same process — and nested contexts increment/decrement the counter
+(Plan-26 Fix #1011). The old ContextVar isolated per task, causing false-positive
+RuntimeErrors when a bus created in one task was used in another.
 """
 
 import asyncio
-import contextvars
 
 import pytest
 
-from pi_lora.drivers.spi.bus import _spidev_patch_active
+from pi_lora.drivers.spi.bus import (
+    _decrement_spidev_patch,
+    _increment_spidev_patch,
+    _is_spidev_patch_active,
+)
 
 
 class TestContextVarPatchFlag:
@@ -35,127 +40,52 @@ class TestContextVarPatchFlag:
     state leaks into the main context and no other test observes a stale value.
     """
 
-    def test_contextvar_default_is_false(self) -> None:
-        """The ContextVar default (no active patch) is ``0``."""
-        assert _spidev_patch_active.get() == 0
+    def test_process_wide_counter_default_is_zero(self) -> None:
+        """The process-wide int counter default (no active patch) is ``0``."""
+        assert _is_spidev_patch_active() is False
 
-    def test_contextvar_set_get_in_same_context(self) -> None:
-        """Setting ``True`` is observable by ``.get()``; ``.reset()`` clears it."""
-        token: contextvars.Token[int] | None = _spidev_patch_active.set(
-            _spidev_patch_active.get() + 1
-        )
+    def test_process_wide_counter_set_get_in_same_context(self) -> None:
+        """Incrementing the counter is observable by ``_is_spidev_patch_active()``;
+        decrementing clears it back to the default."""
+        _increment_spidev_patch()
         try:
-            assert _spidev_patch_active.get() > 0
+            assert _is_spidev_patch_active() is True
         finally:
-            _spidev_patch_active.reset(token)
-        assert _spidev_patch_active.get() == 0
+            _decrement_spidev_patch()
+        assert _is_spidev_patch_active() is False
 
     @pytest.mark.asyncio
-    async def test_contextvar_isolates_async_tasks(self) -> None:
-        """Two concurrent tasks observe isolated ContextVar values (KEY regression).
+    async def test_process_wide_patch_state_shares_across_tasks(self) -> None:
+        """Process-wide patch state set in one asyncio task is visible in another.
 
-        This is the decisive regression test. With the old class-level ``bool``,
-        ``_task_a``'s ``.set(True)`` would be a shared global that ``_task_b``
-        observes as ``True``. With the :class:`contextvars.ContextVar` (an int
-        counter, default 0), each task runs in its own context copy, so ``_task_b``
-        observes the default ``0`` even though ``_task_a`` incremented concurrently.
+        This is the decisive regression test for KNOWN_DEFECTs §34.3.7. The new
+        module-level ``int`` counter (bus.py) is process-global: an
+        ``_increment_spidev_patch()`` performed inside ``_task_a`` persists after
+        ``_task_a`` completes, so ``_task_b`` (a sibling task) and the main coroutine
+        observe the active patch. The old :class:`contextvars.ContextVar` discarded
+        the increment when ``_task_a`` finished, so ``_task_b`` would observe the
+        default ``0`` — the false-positive "patch inactive" that made a bus created
+        in one task appear un-patched when used in another.
         """
 
-        async def _task_a() -> int:
-            token_a: contextvars.Token[int] | None = _spidev_patch_active.set(
-                _spidev_patch_active.get() + 1
-            )
-            try:
-                return _spidev_patch_active.get()
-            finally:
-                _spidev_patch_active.reset(token_a)
+        async def _task_a() -> bool:
+            # Increment and do NOT decrement: the counter is process-global, so this
+            # increment survives past _task_a for _task_b and the main coroutine.
+            _increment_spidev_patch()
+            return _is_spidev_patch_active()
 
-        async def _task_b() -> int:
-            return _spidev_patch_active.get()
-
-        results: dict[str, int] = {}
-        results["a"], results["b"] = await asyncio.gather(_task_a(), _task_b())
-
-        # ``_task_a``'s increment was confined to its own task context copy,
-        # discarded on completion, so the main context stays at the default 0.
-        # Re-increment in the main context to confirm the ContextVar remains fully
-        # controllable after ``.reset()`` rather than being stuck at a leaked value.
-        token_main: contextvars.Token[int] | None = _spidev_patch_active.set(
-            _spidev_patch_active.get() + 1
-        )
-        try:
-            results["b_after"] = _spidev_patch_active.get()
-        finally:
-            _spidev_patch_active.reset(token_main)
-
-        assert results["a"] > 0
-        assert results["b"] == 0
-        assert results["b_after"] > 0
-
-    def test_contextvar_isolates_sync_contexts_via_copy_context(self) -> None:
-        """A ContextVar set inside ``copy_context()`` does not leak to the main.
-
-        This sandbox's :class:`contextvars.Context` exposes no ``set``/``reset``
-        and no context-manager protocol, so isolation is exercised through
-        :meth:`Context.run`, which executes a callable with the copied context as
-        the current context. The worker's increment is confined to the copy;
-        the main context is never touched and stays at the default ``0``.
-        """
-
-        def _worker() -> int:
-            ctx: contextvars.Context = contextvars.copy_context()
-
-            def _observe() -> int:
-                token_w: contextvars.Token[int] | None = _spidev_patch_active.set(
-                    _spidev_patch_active.get() + 1
-                )
-                try:
-                    return _spidev_patch_active.get()
-                finally:
-                    _spidev_patch_active.reset(token_w)
-
-            return ctx.run(_observe)
-
-        worker_result: int = _worker()
-        main_result: int = _spidev_patch_active.get()
-        assert worker_result > 0
-        assert main_result == 0
-
-    @pytest.mark.asyncio
-    async def test_contextvar_isolation_per_async_context(self) -> None:
-        """Two parallel async tasks set different values without interfering.
-
-        Each task increments ``_spidev_patch_active`` inside its own coroutine
-        context. With a :class:`contextvars.ContextVar` (int counter, default 0),
-        each task runs in its own copied context, so ``_task_a`` and ``_task_b``
-        each observe ``1`` concurrently -- the old class-level ``bool`` would have
-        made both observe the same leaked value.
-        """
-
-        async def _task_a() -> int:
-            token_a: contextvars.Token[int] | None = _spidev_patch_active.set(
-                _spidev_patch_active.get() + 1
-            )
-            try:
-                return _spidev_patch_active.get()
-            finally:
-                _spidev_patch_active.reset(token_a)
-
-        async def _task_b() -> int:
-            token_b: contextvars.Token[int] | None = _spidev_patch_active.set(
-                _spidev_patch_active.get() + 1
-            )
-            try:
-                return _spidev_patch_active.get()
-            finally:
-                _spidev_patch_active.reset(token_b)
+        async def _task_b() -> bool:
+            # No increment in this task; it observes the state left by _task_a because
+            # the counter is process-global, not task-local.
+            return _is_spidev_patch_active()
 
         observed_a, observed_b = await asyncio.gather(_task_a(), _task_b())
 
-        assert observed_a > 0
-        assert observed_b > 0
-        # Both tasks reset their tokens; the main context stays at the default.
-        assert _spidev_patch_active.get() == 0
+        assert observed_a is True
+        assert observed_b is True
+        # _task_a's increment persists (process-wide); reset it in the main context.
+        _decrement_spidev_patch()
+        assert _is_spidev_patch_active() is False
 
 
 class TestPatchConcurrency:
@@ -178,9 +108,8 @@ class TestPatchConcurrency:
         during ``open()`` (before its first ``await``), so even though the patched
         ``sys.modules["spidev"]`` is process-global and workers interleave on the
         ``asyncio.to_thread`` boundary inside ``xfer2``, every bus keeps its own
-        device reference. ``threading.Lock`` serializes the global ``sys.modules``
-        swap; the :class:`contextvars.ContextVar` counter isolates the patch flag
-        per task.
+        device reference.         ``threading.Lock`` serializes the global ``sys.modules``
+        swap; the process-wide int counter (bus.py) tracks the patch flag globally.
         """
         from pi_lora.drivers.spi.bus import RealSpiBus
         from tests.fakes import FakeSpiDev, create_fake_spi_dev, spidev_kernel_patch

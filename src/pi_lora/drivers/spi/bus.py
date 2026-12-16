@@ -15,9 +15,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import logging
 import math
+import threading
 from typing import Any, Protocol, cast
 
 from .locks import SpiLock, get_bus_lock
@@ -75,9 +75,17 @@ class SpiBus(Protocol):
     def max_speed_hz(self) -> int:
         """Maximum speed in Hertz."""
 
+    # PLAN-23 FIX (Issue 4 / KNOWN_DEFECTs §34.3.5): document RuntimeError contract
+    # on SpiBus protocol setters. Setters raise RuntimeError("SPI bus not opened.
+    # Call open() first.") on unopened bus (was silent no-op). Per
+    # docs/protocol_contracts.md (LSP / factory contract).
     @max_speed_hz.setter
     def max_speed_hz(self, value: int) -> None:
-        """Set maximum speed in Hertz."""
+        """Set maximum speed in Hertz.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
 
     @property
     def mode(self) -> int:
@@ -85,7 +93,11 @@ class SpiBus(Protocol):
 
     @mode.setter
     def mode(self, value: int) -> None:
-        """Set SPI mode setting."""
+        """Set SPI mode setting.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
 
     @property
     def lsbfirst(self) -> bool:
@@ -93,7 +105,11 @@ class SpiBus(Protocol):
 
     @lsbfirst.setter
     def lsbfirst(self, value: bool) -> None:
-        """Set whether least significant bit comes first."""
+        """Set whether least significant bit comes first.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
 
     @property
     def no_cs(self) -> bool:
@@ -101,7 +117,11 @@ class SpiBus(Protocol):
 
     @no_cs.setter
     def no_cs(self, value: bool) -> None:
-        """Set whether chip select is disabled."""
+        """Set whether chip select is disabled.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
 
 
 class SpiBusError(RuntimeError):
@@ -113,19 +133,39 @@ class SpiBusError(RuntimeError):
     pass
 
 
-# CONTEXT-LOCAL FLAG: module-level ContextVar for async-context isolation.
-# Process-global patch state, but isolated per async context (task) for parallel
-# test execution (pytest-xdist or concurrent async tasks). A class attribute
-# would be shared across all RealSpiBus instances in the same context (H-1).
-# This is finding H-1: moving it to module level fixes the cross-instance sharing.
-#
-# PLAN-26 FIX (Finding 1011): Changed from bool to int counter to support
-# nested contexts. Each context increments the counter on entry and decrements
-# on exit. The patch is active when counter > 0. This prevents the inner
-# context's finally from deactivating the outer context's patch.
-_spidev_patch_active: contextvars.ContextVar[int] = contextvars.ContextVar(
-    "_spidev_patch_active", default=0
-)
+# PROCESS-GLOBAL PATCH State: module-level int counter with thread-safe access.
+# The spidev_kernel_patch is process-scoped (modifies sys.modules["spidev"] globally),
+# so tracking must be process-wide, not task-local. contextvars.ContextVar was
+# incorrect because it isolates per async task, causing false-positive RuntimeErrors
+# when a bus created in one task is used in another (common in pytest-asyncio fixtures).
+# PLAN-23 FIX (Issue 2 / KNOWN_DEFECTs §34.3.7): replaced ContextVar[int] with
+# module-level int counter + threading.Lock for process-wide patch state.
+# Nested contexts supported via increment/decrement counter (Plan-26 Fix #1011).
+# Anti-regression: never revert to contextvars.ContextVar — task-local isolation
+# reintroduces the §34.3.7 false-positive bug. Keep the int counter + lock.
+_spidev_patch_active: int = 0
+_spidev_patch_lock: threading.Lock = threading.Lock()
+
+
+def _increment_spidev_patch() -> None:
+    """Thread-safe increment for spidev patch active counter (nested contexts)."""
+    with _spidev_patch_lock:
+        global _spidev_patch_active
+        _spidev_patch_active += 1
+
+
+def _decrement_spidev_patch() -> None:
+    """Thread-safe decrement for spidev patch active counter (nested contexts)."""
+    with _spidev_patch_lock:
+        global _spidev_patch_active
+        _spidev_patch_active -= 1
+        assert _spidev_patch_active >= 0, "Patch counter underflow"
+
+
+def _is_spidev_patch_active() -> bool:
+    """Thread-safe getter for spidev patch active state (counter > 0)."""
+    with _spidev_patch_lock:
+        return _spidev_patch_active > 0
 
 
 class RealSpiBus:
@@ -142,8 +182,8 @@ class RealSpiBus:
         bus_number: int,
         device_number: int,
         xfer_timeout: float = 5.0,
-        factory_owned: bool = False,
     ) -> None:
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): removed factory_owned parameter from production RealSpiBus. Test infrastructure bypass now via TestRealSpiBus subclass in tests/spi/mock.py.
         # H-4 FIX: bus_number and device_number are positional-required with no
         # default of 0, so open() cannot silently target bus 0.0. A default of
         # 0 would let open() open the wrong bus; the constructor enforces an
@@ -157,7 +197,6 @@ class RealSpiBus:
                 ``spidev.SpiDev.xfer2`` transfer. :func:`asyncio.wait_for`
                 raises :class:`asyncio.TimeoutError` if the transfer exceeds
                 this budget, preventing an unbounded hang on the event loop.
-            factory_owned: True if created by test factory with spidev patch.
         """
         self._xfer_timeout: float = xfer_timeout
         # PLAN-23 FIX (Issue 3): validate xfer_timeout is positive in __init__.
@@ -195,39 +234,26 @@ class RealSpiBus:
         self._spidev: Any | None = None
         self.bus_number: int = bus_number
         self.device_number: int = device_number
-        # H-3 FIX: _factory_owned is True only for buses yielded by
-        # FakeSpiBusKernelFactory and False for production buses. Because the
-        # _verify_patch_active() guard keys on _factory_owned, the guard is
-        # silently disabled for production buses (the bug).
-        self._factory_owned: bool = factory_owned
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): _factory_owned field removed. Production RealSpiBus carries no test infrastructure flag; test buses use TestRealSpiBus subclass (tests/spi/mock.py) which overrides _verify_patch_active to no-op.
 
     def _verify_patch_active(self) -> None:
-        """CR-8 FIX: Verify the injected ``spidev`` kernel patch is still active.
+        """Production patch guard: no-op.
 
-        :class:`FakeSpiBusKernelFactory.create_bus` yields a bus whose ``_spidev``
-        is a :class:`FakeSpiDev` installed through :func:`spidev_kernel_patch`.
-        The patch is deactivated (and the bus closed) on context-manager block
-        exit. If a caller retains the bus reference after that exit, every
-        ``import spidev`` performed by :meth:`open` / :meth:`xfer2` fails, but
-        there would be no clear error to surface the misuse. This check raises a
-        explicit :class:`RuntimeError` instead.
+        Production :class:`RealSpiBus` operates on real hardware via
+        ``import spidev``; the kernel-patch guard is a test-only concern and is
+        enforced by :class:`TestRealSpiBus` in ``tests/spi/mock.py``.
 
-        KNOWN LIMITATION: This is test infrastructure technical debt. The
-        context-manager-yielding-a-resource-that-gets-closed-in-finally pattern
-        is fundamentally unsafe. A proper fix would require restructuring to not
-        yield the bus directly (return a proxy) or making the patch persistent.
-        For now, misuse is detected at runtime.
-
-        :raises RuntimeError: If this is a :meth:`FakeSpiBusKernelFactory.create_bus` yielded bus whose ``spidev`` patch has been deactivated on context-manager exit.
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): production RealSpiBus
+        # no-ops the test-only patch guard; only TestRealSpiBus enforces it. The
+        # plan-23 Issue-5 text ("always-verify") was inverted — production buses
+        # never carry a spidev patch, so an always-verify guard raises on every
+        # production open()/xfer2() in a headless environment. Anti-regression:
+        # never reintroduce the always-verify branch into production RealSpiBus;
+        # the guard belongs only in TestRealSpiBus.
         """
-        if self._factory_owned and not _spidev_patch_active.get():
-            raise RuntimeError(
-                "RealSpiBus operation failed: the spidev kernel patch is no longer "
-                "active. This happens when you retain a bus reference after the "
-                "FakeSpiBusKernelFactory.create_bus() context manager exits. "
-                "Fix: do not store the bus outside the 'with' block, or restructure "
-                "the test to keep the context manager open for the bus's lifetime."
-            )
+        # PLAN-23 FIX (Issue 5 / KNOWN_DEFECTs §34.3.9): production RealSpiBus
+        # no-ops the test-only patch guard; only TestRealSpiBus enforces it.
+        return
 
     def open(self) -> None:
         """Open the SPI bus using bus/device from the constructor.
@@ -425,14 +451,11 @@ class RealSpiBus:
                 "SPI xfer2 timeout on bus %d (%.1fs). Closing bus; caller must reopen.",
                 self.bus_number, self._xfer_timeout,
             )
-            # PLAN-26 FIX (Findings 408, 446, 494): close() can raise SpiBusError (e.g., if
-            # spidev.close() fails). If we let that propagate, the original TimeoutError is
-            # lost. Catch close() failure, log it, then raise the timeout error with the
-            # close failure as __context__ so both are visible to debuggers.
-            # Cross-reference: durable summary docs/plan_summaries/2026_10_08_hardening_spike.md — plan-25 bus.py scope (4 CRITICAL + 8 HIGH from code_review-24.1).
+            close_exc: BaseException | None = None
             try:
                 self.close()
             except SpiBusError as close_err:
+                close_exc = close_err
                 logger.error(
                     "Failed to close SPI bus %d.%d after timeout: %s",
                     self.bus_number, self.device_number, close_err
@@ -441,6 +464,13 @@ class RealSpiBus:
                 f"SPI xfer2 timeout on bus {self.bus_number} after {self._xfer_timeout}s. "
                 f"Bus is now closed. Call bus.open() before retrying."
             )
+            # PLAN-23 FIX (Issue 1 / KNOWN_DEFECTs §34.3.6): Chain close failure as
+            # __cause__ (explicit), timeout as __context__ (implicit). Per
+            # docs/patterns/exception_handling.md Pattern 5: cleanup failure is the
+            # primary cause for the raised error; original timeout preserved in
+            # __context__ for debugger visibility.
+            if close_exc is not None:
+                raise timeout_error from close_exc
             raise timeout_error from err
 
     # PLAN-20: Restore safe default (Plan-14 regression fix). Factory contract:

@@ -15,6 +15,7 @@ The SPI lock abstraction (`src/pi_lora/drivers/spi/locks.py`) provides mutual ex
 | Plan-11 | Fix `async_release` protocol |
 | Plan-28 | **Extract `LazyAsyncLock` utility** — systemic fix |
 | Plan-38 | Use `aiologic.Lock` for holder in `LazyAsyncLock` |
+| Plan-23 (2026-12-15) | **`_spidev_patch_active` ContextVar[int] → module-level int counter + `threading.Lock`** — process-wide patch state (Issue 2, §34.3.7) |
 
 ---
 
@@ -153,6 +154,45 @@ class RealSpiBus(SpiBus):
             self._spidev.close()
             self._spidev = None
 ```
+
+### `_spidev_patch_active` — Process-Global Patch State
+
+```python
+# src/pi_lora/drivers/spi/bus.py
+
+# PLAN-23 FIX (Issue 2 / KNOWN_DEFECTs §34.3.7): replaced contextvars.ContextVar[int]
+# with a module-level int counter guarded by threading.Lock.
+_spidev_patch_active: int = 0
+_spidev_patch_lock: threading.Lock = threading.Lock()
+
+
+def _increment_spidev_patch() -> None:
+    """Thread-safe increment for spidev patch active counter (nested contexts)."""
+    with _spidev_patch_lock:
+        global _spidev_patch_active
+        _spidev_patch_active += 1
+
+
+def _decrement_spidev_patch() -> None:
+    """Thread-safe decrement for spidev patch active counter (nested contexts)."""
+    with _spidev_patch_lock:
+        global _spidev_patch_active
+        _spidev_patch_active -= 1
+        assert _spidev_patch_active >= 0, "Patch counter underflow"
+
+
+def _is_spidev_patch_active() -> bool:
+    """Thread-safe getter for spidev patch active state (counter > 0)."""
+    with _spidev_patch_lock:
+        return _spidev_patch_active > 0
+```
+
+**Why**:
+- The `spidev_kernel_patch` (in `tests/fakes.py`) is **process-scoped** — it globally modifies `sys.modules["spidev"]`, so tracking must be process-wide, not task-local.
+- `contextvars.ContextVar[int]` was **incorrect** (Plan-23 Issue 2, §34.3.7): it isolates per async task, causing false-positive `RuntimeError`s when a bus created in one asyncio task is used in another (common in pytest-asyncio fixtures).
+- The int counter preserves **nested context support** (increment/decrement, not bool): outer=1, inner=2, exit=0.
+- `threading.Lock` guards pure sync increments/decrements with **no `await` inside the lock**, so it never deadlocks with the event loop — the sanctioned `threading.Lock` use per `docs/concurrency_patterns.md`.
+- Production `RealSpiBus._verify_patch_active()` is a **no-op** (Issue 5, §34.3.9); the guard is enforced only by the test-only `TestRealSpiBus` subclass in `tests/spi/mock.py`. Anti-regression: never reintroduce `contextvars.ContextVar` — task-local isolation reintroduces the §34.3.7 false-positive bug.
 
 ---
 
@@ -367,3 +407,4 @@ When modifying SPI locks:
 - [ ] `aiologic` dependency pinned with upper bound
 - [ ] Thread safety test passes
 - [ ] Semgrep rules pass
+- [ ] `_spidev_patch_active` is a module-level int counter + `threading.Lock` (never `contextvars.ContextVar`) — process-wide patch state (Plan-23 Issue 2)
