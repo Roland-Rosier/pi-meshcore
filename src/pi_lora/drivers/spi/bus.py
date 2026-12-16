@@ -24,6 +24,14 @@ from .locks import SpiLock, get_bus_lock
 
 logger = logging.getLogger(__name__)
 
+# PLAN-24 FIX (T-1 / KNOWN_DEFECTs §34.3.5): Module-level breaking change note.
+# Property setters (max_speed_hz, mode, lsbfirst, no_cs) now raise
+# RuntimeError("SPI bus not opened. Call open() first.") if called before
+# open(). This is a documented breaking change from the previous silent no-op
+# behavior. Callers MUST follow the factory contract: create() -> open() ->
+# configure properties. Cross-reference: KNOWN_DEFECTs.md §34.3.5,
+# docs/protocol_contracts.md (factory contract / LSP).
+
 
 class SpiBus(Protocol):
     """SPI bus interface for LoRa modules.
