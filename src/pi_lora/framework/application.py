@@ -730,6 +730,16 @@ class Application:
                 raise AssemblyNotFoundError(str(e)) from e
             except (DriverModuleNotFoundError, DeviceSpecNotFoundError, FamilyNotFoundError, ConfigConsistencyError) as e:
                 raise ConfigLoadError(str(e)) from e
+            except Exception as exc:
+                # PLAN-30 FIX (§28.2.3 / KNOWN_DEFECTs §28.2.3): any OTHER driver
+                # exception (e.g. AttributeError, TypeError) must be translated to a
+                # framework exception, not propagate untranslated — preventing driver
+                # implementation details from leaking to framework callers.
+                # CancelledError is a BaseException (not an Exception) in Python 3.11+,
+                # so this catch-all does NOT swallow cancellation — cancellation
+                # semantics preserved. Chain via `from exc` per exception-handling
+                # Pattern 5.
+                raise ConfigLoadError(str(exc)) from exc
 
         if not configs:
             raise DeviceAttachmentNotFoundError(

@@ -754,6 +754,29 @@ class TestGetAssemblyConfig:
             await application.get_assembly_config("nonexistent")
 
     @pytest.mark.asyncio
+    async def test_get_assembly_config_unexpected_driver_exception_translated(self) -> None:
+        # §28.2.3 FIX (PLAN-30): any driver exception NOT covered by the six
+        # specific translations (e.g. AttributeError) must be wrapped in
+        # ConfigLoadError, not propagate untranslated. This prevents driver
+        # implementation details from leaking to framework callers.
+        from unittest.mock import patch
+
+        from pi_lora.framework.exceptions import ConfigLoadError
+
+        application = Application()
+        application._config = None
+        application._config_path = None
+
+        async def _raises_unexpected(**_kwargs: Any) -> Any:
+            raise AttributeError("unexpected driver implementation detail")
+
+        with patch(
+            "pi_lora.framework.application.create_radio_instance",
+            _raises_unexpected,
+        ), pytest.raises(ConfigLoadError):
+            await application.get_assembly_config("default", spi_device_id=0, ce_number=0)
+
+    @pytest.mark.asyncio
     async def test_get_assembly_config_device_not_found(self) -> None:
         """Verify get_assembly_config raises DeviceAttachmentNotFoundError for invalid SPI/CE."""
         from unittest.mock import MagicMock, patch
@@ -1051,6 +1074,42 @@ class TestCancellationSemantics:
         assert excinfo.value is original
         # The cleanup CancelledError is preserved as __cause__.
         assert excinfo.value.__cause__ is cleanup_cancelled
+
+    @pytest.mark.asyncio
+    async def test_cleanup_cancelled_same_object_no_cause_cycle(
+        self,
+    ) -> None:
+        """§36.3.1 FIX (PLAN-25 / identity-cycle): when the SAME CancelledError
+        object propagates through both ``original_exc`` and ``cleanup_cancelled``
+        (``original_exc is cleanup_cancelled``), the helper must raise
+        ``original_exc from None`` so no ``ValueError: Exception __cause__ cycle
+        detected`` is triggered (which Python raises for ``raise X from X``),
+        ``__cause__`` is ``None``, and the original exception is re-raised verbatim.
+
+        This exercises the identity-guard branch at
+        ``src/pi_lora/framework/application.py:372-373``.
+        """
+        app = Application(spi_factory=MockSpiBusFactory())
+        same_cancelled: asyncio.CancelledError = asyncio.CancelledError(
+            "start() was cancelled"
+        )
+        ran = False
+
+        async def _coro_raises_same_cancelled() -> None:
+            nonlocal ran
+            ran = True
+            raise same_cancelled
+
+        with pytest.raises(asyncio.CancelledError) as excinfo:
+            await app._cleanup_and_reraise_cancellation(
+                _coro_raises_same_cancelled, same_cancelled
+            )
+
+        assert ran is True
+        # The caller observes the exact same CancelledError object verbatim.
+        assert excinfo.value is same_cancelled
+        # No __cause__ cycle: chaining `from None` sets __cause__ to None.
+        assert excinfo.value.__cause__ is None
 
     @pytest.mark.asyncio
     async def test_application_start_cleanup_on_keyboard_interrupt(

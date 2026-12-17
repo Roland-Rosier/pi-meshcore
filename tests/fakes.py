@@ -471,24 +471,15 @@ def spidev_kernel_patch(fake_spi: FakeSpiDev) -> Iterator[object]:
     :param fake_spi: The FakeSpiDev kernel to expose as ``spidev.SpiDev``.
     :yield: None. The injected fake spidev module is not consumed by callers.
 
-    .. warning:: CONCURRENCY LIMITation: The lock protecting ``sys.modules`` and
-       the ``_spidev_patch_active`` ContextVar is released during the ``yield``
-       (user code execution). If multiple async tasks in the SAME process use
-       this context manager concurrently with different ``fake_spi`` instances,
-       they will overwrite each other's ``sys.modules["spidev"]`` patch. This is
-       a fundamental limitation of the ``@contextmanager`` pattern for
-       process-global namespace patching.
-
-       Mitigation: Test infrastructure uses this in controlled patterns:
-       - Sequential test execution (default pytest behavior)
-       - Isolated fixtures per test
-       - Multi-process parallelism (``pytest-xdist``) is SAFE since each worker
-         has its own ``sys.modules``
-
-       For true concurrent safety within a process, a callback-based API would
-       be required (breaking change). This limitation is accepted for the
-       controlled test usage patterns in this codebase.
-     """
+    .. warning:: CONISOLation: The `sys.modules["spidev"]` mutation is guarded by a
+       module-level ``threading.Lock`` (``_spidev_patch_lock``) on BOTH the injection
+       path and the restoration path (in ``finally``). Concurrent same-process tasks
+       that use this context manager are now serialized on the critical sections, so
+       they no longer clobber each other's injected fake ``spidev`` module. This is
+       the PLAN-30 FIX (CR-29-6 / KNOWN_DEFECTs §13.1.6). The ``yield`` still runs
+       user code outside the lock (as any ``@contextmanager`` must), but the inject
+       and restore steps are atomic.
+      """
     with _spidev_patch_lock:
         backup: types.ModuleType | None = sys.modules.get("spidev", None)
         fake_module: types.SimpleNamespace = types.SimpleNamespace(SpiDev=lambda: fake_spi)

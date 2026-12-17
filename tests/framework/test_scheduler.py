@@ -522,6 +522,21 @@ class TestIdlePacer:
         )
         assert len(small_timestamps) > len(large_timestamps)
 
+    def test_idle_pacer_keyed_by_module_object(self, mock_module: MagicMock) -> None:
+        # §28.2.8 FIX (PLAN-30): IdlePacer keys failure-tracking dicts by the
+        # module object (matching TimerScheduler._intervals), NOT id(module).
+        # Keying by id() risks integer-reuse collisions and dangling references
+        # to garbage-collected modules.
+        pacer = IdlePacer(min_interval=0.01)
+        pacer.set_idle_enabled(mock_module, True)
+        # The module object is the key; its id() integer is NOT a key.
+        assert mock_module in pacer._idle_enabled_modules
+        assert id(mock_module) not in pacer._idle_enabled_modules
+        # Pop by module object removes it; pop by id() is a no-op.
+        pacer.set_idle_enabled(mock_module, False)
+        assert mock_module not in pacer._idle_enabled_modules
+        assert mock_module not in pacer._failure_count
+
     def test_idle_pacer_docstring_mentions_breaking_change(self) -> None:
         import pi_lora.framework.scheduler as scheduler_module
 
@@ -575,9 +590,9 @@ class TestIdlePacer:
         assert mock_logger.warning.called
 
         # Failure count exceeded 5 -> backoff engaged.
-        assert pacer._failure_count.get(id(module)) == 6
+        assert pacer._failure_count.get(module) == 6
         # Backoff delay for the 6th failure: min(0.1 * 2**(6-5), 60) == 0.2s.
-        assert pacer._backoff_until.get(id(module)) is not None
+        assert pacer._backoff_until.get(module) is not None
 
         warning_delays = [
             call.args[2] for call in mock_logger.warning.call_args_list if call.args
@@ -649,11 +664,11 @@ class TestIdlePacer:
             assert format_string == canonical
             # Values are passed as separate positional args, not interpolated
             # into the format string.
-            assert call.args[1] == id(module)
+            assert call.args[1] is module
             assert isinstance(call.args[2], float)
             # An f-string would embed the module id / delay text inside the
             # format string; neither pre-interpolated value must be present.
-            assert str(id(module)) not in format_string
+            assert str(module) not in format_string
             assert "backoff=0.0" not in format_string
             assert "backoff=0.2" not in format_string
 
@@ -689,7 +704,7 @@ class TestIdlePacer:
 
         # Force the module into a backoff window directly (simulating a prior
         # failure that engaged exponential backoff).
-        pacer._backoff_until[id(module)] = time.monotonic() + 0.5
+        pacer._backoff_until[module] = time.monotonic() + 0.5
 
         recorded: list[float] = []
 
@@ -1256,6 +1271,36 @@ class TestScheduler:
         await sched.stop()
 
     @pytest.mark.asyncio
+    async def test_unregister_scheduler_flattens_exceptiongroup(
+        self, mock_module: MagicMock
+    ) -> None:
+        # §13.1.5 FIX (PLAN-30 / CR-29-5): Scheduler.unregister_module() must
+        # flatten an ExceptionGroup raised internally by TimerScheduler
+        # unregister_module() instead of letting it propagate uncaught.
+        # ExceptionGroup is a BaseException (not Exception), so the pre-fix
+        # isinstance(result, Exception) check would drop it. The flattened items
+        # must appear in the re-raised ExceptionGroup.
+        sched = Scheduler()
+        sched.register_module(
+            mock_module, timer_interval=1.0, idle_enabled=True
+        )
+        inner = RuntimeError("internal TimerScheduler cleanup failed")
+        grouped = ExceptionGroup("TimerScheduler unregister failed", [inner])
+
+        async def _raises_exceptiongroup(
+            _module: MagicMock,
+        ) -> None:
+            raise grouped
+
+        with patch.object(
+            sched.timer_scheduler, "unregister_module", _raises_exceptiongroup
+        ), pytest.raises(ExceptionGroup) as excinfo:
+            await sched.unregister_module(mock_module)
+
+        surfaced = list(excinfo.value.exceptions)
+        assert inner in surfaced
+
+    @pytest.mark.asyncio
     async def test_unregister_scheduler_removes_all_components(
         self, mock_module: MagicMock
     ) -> None:
@@ -1700,16 +1745,16 @@ def test_idle_pacer_disable_cleans_backoff(mock_module: MagicMock) -> None:
     # module that drops out of idle spam no longer holds backoff state.
     pacer = IdlePacer(min_interval=0.01)
     pacer.set_idle_enabled(mock_module, True)
-    pacer._failure_count[id(mock_module)] = 7
-    pacer._backoff_until[id(mock_module)] = time.monotonic() + 5.0
-    assert pacer._failure_count.get(id(mock_module)) == 7
-    assert pacer._backoff_until.get(id(mock_module)) is not None
+    pacer._failure_count[mock_module] = 7
+    pacer._backoff_until[mock_module] = time.monotonic() + 5.0
+    assert pacer._failure_count.get(mock_module) == 7
+    assert pacer._backoff_until.get(mock_module) is not None
     pacer.set_idle_enabled(mock_module, False)
     assert mock_module not in pacer._idle_enabled_modules
-    assert pacer._failure_count.get(id(mock_module)) is None
-    assert pacer._backoff_until.get(id(mock_module)) is None
-    assert id(mock_module) not in pacer._failure_count
-    assert id(mock_module) not in pacer._backoff_until
+    assert pacer._failure_count.get(mock_module) is None
+    assert pacer._backoff_until.get(mock_module) is None
+    assert mock_module not in pacer._failure_count
+    assert mock_module not in pacer._backoff_until
 
 
 def test_interrupt_bridge_unregister_cleans_failure_tracking() -> None:

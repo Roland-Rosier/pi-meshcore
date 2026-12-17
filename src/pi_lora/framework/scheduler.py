@@ -295,14 +295,17 @@ class IdlePacer:
     def __init__(self, min_interval: float = 0.01) -> None:
         self._validate_interval(min_interval)
         self._idle_enabled_modules: set[Rfm9xSx127xModule] = set()
-        self._failure_count: dict[int, int] = {}
-        self._backoff_until: dict[int, float] = {}
+        self._failure_count: dict[Rfm9xSx127xModule, int] = {}
+        self._backoff_until: dict[Rfm9xSx127xModule, float] = {}
         self._running = False
         self._task: asyncio.Task[None] | None = None
         self._min_interval: float = min_interval
 
     def set_idle_enabled(self, module: Rfm9xSx127xModule, enabled: bool) -> None:
-        module_id = id(module)
+        # PLAN-30 FIX (§28.2.8 / KNOWN_DEFECTs §28.2.8): unify IdlePacer failure
+        # tracking keys to the module object (matching TimerScheduler._intervals),
+        # eliminating the id()-reuse bug risk (a reused integer id across distinct
+        # modules or a dangling reference to a garbage-collected module).
         if enabled:
             self._idle_enabled_modules.add(module)
         else:
@@ -310,8 +313,8 @@ class IdlePacer:
             # Scheduler fix: on enabled=False release the module from
             # _failure_count and _backoff_until (see
             # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)').
-            self._failure_count.pop(module_id, None)
-            self._backoff_until.pop(module_id, None)
+            self._failure_count.pop(module, None)
+            self._backoff_until.pop(module, None)
 
     async def start(self) -> None:
         self._running = True
@@ -329,13 +332,13 @@ class IdlePacer:
             now = time.monotonic()
             served_this_iteration: bool = False
             for module in list(self._idle_enabled_modules):
-                module_id = id(module)
+                # PLAN-30 FIX (§28.2.8): keyed by module object, not id(module) — see set_idle_enabled.
                 # Per-module exponential backoff: if this module's queue was full,
                 # skip IDLE delivery until backoff window expires (bounds log spam).
                 # PLAN-8 FIX (Item 8a): Replaced internal planning jargon ("Phase 4, plan-4")
                 # with a functional description. The vague comment obscured what/why.
                 # Cross-reference: KNOWN_DEFECTs.md Section 8.
-                if module_id in self._backoff_until and now < self._backoff_until[module_id]:
+                if module in self._backoff_until and now < self._backoff_until[module]:
                     continue
 
                 try:
@@ -344,26 +347,26 @@ class IdlePacer:
                     # Success — reset failure count and drop any active backoff
                     # window so the next failure restarts the exponential curve at
                     # 0.1s (mirrors TimerScheduler's recovery reset).
-                    self._failure_count[module_id] = 0
-                    if module_id in self._backoff_until:
-                        del self._backoff_until[module_id]
+                    self._failure_count[module] = 0
+                    if module in self._backoff_until:
+                        del self._backoff_until[module]
                 except asyncio.QueueFull:
                     # Failure — increment per-module failure count and apply
                     # exponential backoff: after 5 consecutive failures the delay
                     # grows 0.1s -> 0.2s -> ... -> 60s cap, bounding spam to a
                     # logarithmic rate (mirrors TimerScheduler's
                     # min(2 ** failure_count, 60) pattern).
-                    count = self._failure_count.get(module_id, 0) + 1
-                    self._failure_count[module_id] = count
+                    count = self._failure_count.get(module, 0) + 1
+                    self._failure_count[module] = count
                     delay: float = 0.0
                     if count > 5:  # Cap at 5 failures before backoff engages
                         delay = min(0.1 * (2 ** (count - 5)), 60.0)
-                        self._backoff_until[module_id] = now + delay
+                        self._backoff_until[module] = now + delay
                     # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level
                     # logger + lazy %s formatting (canonical), not an f-string.
                     logger.warning(
                         "IdlePacer queue full for module %s, backoff=%s",
-                        module_id,
+                        module,
                         delay,
                     )
             # PLAN-14 NOTE (KNOWN_DEFECTs §3.11): Timer drift is a known limitation.
@@ -778,9 +781,21 @@ class Scheduler:
         results = await asyncio.gather(
             *unregister_coros, return_exceptions=True
         )
+        # PLAN-30 FIX (CR-29-5 / KNOWN_DEFECTs §13.1.5): unregister_module() now
+        # flattens an ExceptionGroup raised by TimerScheduler.unregister_module().
+        # ExceptionGroup is a BaseException, NOT an Exception in Python 3.11+, so
+        # isinstance(result, Exception) never matches it and it would otherwise
+        # fall through and be dropped. Check ExceptionGroup BEFORE Exception and
+        # extend with result.exceptions (mirrors module_manager.py._rollback_pending).
+        # ExceptionGroup.exceptions is typed as tuple[Exception, ...] under mypy
+        # (ExceptionGroup[ExceptionT extends Exception]), so the flattened members
+        # are Exception-compatible; list[Exception] satisfies mypy --strict for
+        # the re-raised ExceptionGroup while still being runtime-correct.
         errors: list[Exception] = []
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, ExceptionGroup):
+                errors.extend(result.exceptions)
+            elif isinstance(result, Exception):
                 errors.append(result)
         if errors:
             raise ExceptionGroup(
