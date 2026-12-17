@@ -363,6 +363,14 @@ class Application:
             # raises TypeError. Do NOT document/regress to an ExceptionGroup here.
             if original_exc is None:
                 raise
+            # PLAN-25 FIX (§36.3.1 / KNOWN_DEFECTs §36.3.1): Identity guard
+            # before __cause__ chaining — prevents X from X cycle when
+            # original_exc is cleanup_cancelled (same CancelledError object).
+            # Python 3.11+ raises ValueError for self-referential __cause__.
+            # Re-raise verbatim with no __cause__ chain; the original exception
+            # is the primary signal, __context__ retains the cleanup fact.
+            if original_exc is cleanup_cancelled:
+                raise original_exc from None
             if isinstance(original_exc, asyncio.CancelledError):
                 # Both are cancellations — chain them. `raise original_exc from
                 # cleanup_cancelled` raises original_exc with cleanup_cancelled as

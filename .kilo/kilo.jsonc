@@ -26,7 +26,8 @@
       ]
     },
     "planner": {
-      "model": "kilo/nvidia/nemotron-3-ultra-120b-a12b:free",
+      // "model": "kilo/nvidia/nemotron-3-ultra-120b-a12b:free",
+      "model": "kilo/nvidia/nemotron-3.5-super-vl:free",
       "temperature": 1.0,
       "instructions": [
         "./kilo/rules/03-plan-execution-protocol.md"
@@ -43,12 +44,24 @@
           ".plans/**/*.md": "allow",      // Directly allows writing/modifying in this directory
           ".kilo/plans/**/*.md": "allow", // Retains default behaviour
           "*": "deny"                     // Categorically blocks this agent from writing anything else
-        }
+        },
+        "bash": {
+          "git log": "allow",
+          "git ls-files": "allow",
+          "git show*": "allow",
+          "git diff*": "allow",
+          "git status*": "allow",
+          "git branch*": "allow",
+          "git blame*": "allow",
+          "*": "deny"
+        },
+        "desktop_commander_*": "deny"
       }
     },
     "architectreviewer": {
       // "model": "kilo/nvidia/nemotron-3-super-120b-a12b:free",
-      "model": "kilo/nvidia/nemotron-3-ultra-120b-a12b:free",
+      // "model": "kilo/nvidia/nemotron-3-ultra-120b-a12b:free",
+      "model": "kilo/nvidia/nemotron-3.5-super-vl:free",
       "temperature": 1.0,
       "instructions": [
         "./kilo/rules/03-architect-execution-protocol.md"
