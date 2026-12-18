@@ -126,6 +126,13 @@ class Rfm9xSx127xModule:
         self.event_loop_task: asyncio.Task[None] | None = None
         self._stop_mode: StopMode = StopMode.DRAIN
         self._paused: bool = False
+        # PLAN-27 FIX (Issue 4 / KNOWN_DEFECTs §46.1.24): asyncio.Event resume signal for
+        # _event_loop(). Replaced asyncio.sleep(0.01) busy-wait while paused so the loop
+        # consumes zero CPU when paused. set() wakes a paused loop (start_event_loop),
+        # clear() makes a subsequent pause wait rather than immediately resuming
+        # (stop_event_loop PAUSE branch). asyncio.Event.set()/.clear()/.wait() available
+        # at Python 3.11+ (project requires >=3.11). Cross-reference: _EventWaiter.event.
+        self._resume_event: asyncio.Event = asyncio.Event()
         self._event_buffer: dict[EventType, deque[ModuleEvent[Any]]] = defaultdict(
              lambda: deque(maxlen=1000)
          )
@@ -392,6 +399,8 @@ class Rfm9xSx127xModule:
     # Event loop control
     async def start_event_loop(self) -> None:
         self._paused = False
+        # PLAN-27 FIX (§46.1.24 / KNOWN_DEFECTs §46.1.24): set the resume event so a loop that was paused resumes promptly instead of waiting up to 0.01s for the next poll.
+        self._resume_event.set()
         if self.event_loop_task is None or self.event_loop_task.done():
             self.event_loop_task = asyncio.create_task(self._event_loop())
             # PLAN-15 FIX (Issue A): Capture thread ID when event loop starts
@@ -402,6 +411,8 @@ class Rfm9xSx127xModule:
         self._stop_mode = mode
         if mode == StopMode.PAUSE:
             self._paused = True
+            # PLAN-27 FIX (§46.1.24 / KNOWN_DEFECTs §46.1.24): clear the resume event so a subsequent pause waits (rather than immediately resuming). Only the PAUSE branch; DRAIN/CANCEL_ALL stop the loop entirely.
+            self._resume_event.clear()
             # PLAN-20 FIX (Issue 4 / KNOWN_DEFECTs §46.1.20): Clean up waiters even
             # in PAUSE mode. Previously waiters leaked and received stale events while
             # paused. Cleanup is identical to DRAIN/CANCEL_ALL — waiters re-register if
@@ -445,7 +456,8 @@ class Rfm9xSx127xModule:
         try:
             while True:
                 if self._paused:
-                    await asyncio.sleep(0.01)  # Brief sleep while paused
+                    # PLAN-27 FIX (§46.1.24 / KNOWN_DEFECTs §46.1.24): replaced asyncio.sleep(0.01) busy-wait while paused with asyncio.Event resume signaling; zero CPU when paused.
+                    await self._resume_event.wait()  # Wait for resume signal instead of polling
                     continue
                 event = await self.event_queue.get()
 

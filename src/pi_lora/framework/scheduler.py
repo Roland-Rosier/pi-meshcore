@@ -41,10 +41,8 @@ logger = logging.getLogger(__name__)
 class TimerScheduler:
     """One async task per module that posts TIMER events at intervals."""
 
-    def __init__(self, default_interval: float = 1.0) -> None:
-        # default_interval retained for API compatibility but no longer used.
-        # Opt-in semantics: modules must explicitly set an interval to receive TIMER events.
-        # (validation removed since value is not stored or used)
+    def __init__(self) -> None:
+        # PLAN-27 FIX (§46.1.26 / KNOWN_DEFECTs §46.1.26): removed unused default_interval parameter. Modules must explicitly call set_interval() to receive TIMER events (opt-in semantics, Plan-6). No fallback interval is stored or used.
         self._intervals: dict[Rfm9xSx127xModule, float] = {}
         self._failure_counts: dict[Rfm9xSx127xModule, int] = {}
         self._last_failure_log: dict[Rfm9xSx127xModule, float] = {}
@@ -747,7 +745,7 @@ class Scheduler:
     """Composes TimerScheduler, IdlePacer, and InterruptBridge."""
 
     def __init__(self, default_timer_interval: float = 1.0) -> None:
-        self.timer_scheduler = TimerScheduler(default_interval=default_timer_interval)
+        self.timer_scheduler = TimerScheduler()
         self.idle_pacer = IdlePacer()
         self.interrupt_bridge = InterruptBridge()
 

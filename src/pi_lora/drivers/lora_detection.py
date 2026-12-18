@@ -346,11 +346,10 @@ class LoRaModuleDetector:
         ce0_result: dict[str, Any] | None = None
         ce1_result: dict[str, Any] | None = None
 
-        for result in raw_results:
-            if result["ce_pin"] == 0:
-                ce0_result = result
-            elif result["ce_pin"] == 1:
-                ce1_result = result
+        # PLAN-27 FIX (§46.1.3 / KNOWN_DEFECTs §46.1.3): replaced duplicate O(n) loops over raw_results and self.modules with dict-based O(1) ce_pin lookups.
+        ce_results: dict[int, dict[str, Any]] = {r["ce_pin"]: r for r in raw_results}
+        ce0_result = ce_results.get(0)
+        ce1_result = ce_results.get(1)
 
         # If either is missing, no need for dual verification
         if ce0_result is None or ce1_result is None:
@@ -363,11 +362,10 @@ class LoRaModuleDetector:
         ce0_module: LoRaModule | None = None
         ce1_module: LoRaModule | None = None
 
-        for module in self.modules:
-            if module.ce_pin == 0:
-                ce0_module = module
-            elif module.ce_pin == 1:
-                ce1_module = module
+        # PLAN-27 FIX (§46.1.3 / KNOWN_DEFECTs §46.1.3): replaced duplicate O(n) loops over raw_results and self.modules with dict-based O(1) ce_pin lookups.
+        ce_modules: dict[int, LoRaModule] = {m.ce_pin: m for m in self.modules}
+        ce0_module = ce_modules.get(0)
+        ce1_module = ce_modules.get(1)
 
         if ce0_module is None or ce1_module is None:
             for result in raw_results:

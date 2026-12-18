@@ -32,30 +32,33 @@
       "instructions": [
         "./kilo/rules/03-plan-execution-protocol.md"
       ],
+      "tools": {
+        "desktop-commander_*": false
+      },
       "permission": {
         "edit": {
+          "*": "deny",                    // Categorically blocks this agent from editing anything else (Broad specific goes FIRST)
           ".plans/*.md": "allow",         // Directly allows writing/modifying in this directory
           ".plans/**/*.md": "allow",      // Directly allows writing/modifying in this directory
-          ".kilo/plans/**/*.md": "allow", // Retains default behaviour
-          "*": "deny"                     // Categorically blocks this agent from editing anything else
+          ".kilo/plans/**/*.md": "allow"  // Retains default behaviour
         },
         "write": {
+          "*": "deny",                    // Categorically blocks this agent from writing anything else (Broad specific goes FIRST)
           ".plans/*.md": "allow",         // Directly allows writing/modifying in this directory
           ".plans/**/*.md": "allow",      // Directly allows writing/modifying in this directory
-          ".kilo/plans/**/*.md": "allow", // Retains default behaviour
-          "*": "deny"                     // Categorically blocks this agent from writing anything else
+          ".kilo/plans/**/*.md": "allow"  // Retains default behaviour
         },
         "bash": {
-          "git log": "allow",
+          "*": "deny",                    // Catch-all MUST go first
+          "git log": "allow",             // Specific overrides go later
           "git ls-files": "allow",
           "git show*": "allow",
           "git diff*": "allow",
           "git status*": "allow",
           "git branch*": "allow",
-          "git blame*": "allow",
-          "*": "deny"
+          "git blame*": "allow"
         },
-        "desktop_commander_*": "deny"
+        "desktop-commander_*": "deny"
       }
     },
     "architectreviewer": {
@@ -68,16 +71,16 @@
       ],
       "permission": {
         "edit": {
+          "*": "deny",                    // Categorically blocks this agent from editing anything else (Broad specific goes FIRST)
           ".plans/*.md": "allow",         // Directly allows writing/modifying in this directory
           ".plans/**/*.md": "allow",      // Directly allows writing/modifying in this directory
-          ".kilo/plans/**/*.md": "allow", // Retains default behaviour
-          "*": "deny"                     // Categorically blocks this agent from editing anything else
+          ".kilo/plans/**/*.md": "allow" // Retains default behaviour
         },
         "write": {
+          "*": "deny",                    // Categorically blocks this agent from writing anything else (Broad specific goes FIRST)
           ".plans/*.md": "allow",         // Directly allows writing/modifying in this directory
           ".plans/**/*.md": "allow",      // Directly allows writing/modifying in this directory
-          ".kilo/plans/**/*.md": "allow", // Retains default behaviour
-          "*": "deny"                     // Categorically blocks this agent from writing anything else
+          ".kilo/plans/**/*.md": "allow"  // Retains default behaviour
         }
       }
     }

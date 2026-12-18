@@ -413,7 +413,15 @@ class _ConstantsMeta(type):
     Each subclass defines a locally-scoped _Constants(Enum) with STATE_BITS set
     to the appropriate StateBits member. The metaclass provides immutable
     class-level accessors: STATE_BITS, MODE_BITS, META_MODE_BITS, and LORA_MODE.
-    Reassignment of these class-level properties raises AttributeError.
+    Bit patterns (STATE_BITS, MODE_BITS, META_MODE_BITS, LORA_MODE) live at the
+    class level via _Constants(Enum).
+
+    Design decision (immutability): mode classes are singleton immutable
+    classes with no instance-specific state; all durable state lives in the
+    blackboard (Blackboard). __setattr__ therefore blocks ALL class attribute
+    assignment by design to guarantee immutability. This is intentional, not an
+    oversight: it is not limited to STATE_BITS, MODE_BITS, META_MODE_BITS, or
+    LORA_MODE — any class attribute assignment raises AttributeError.
     """
 
     @property
@@ -442,6 +450,7 @@ class _ConstantsMeta(type):
         mask_result: int = bits & LoraMode.LORA_STATE_BIT.value
         return LoraMode.LORA if mask_result else LoraMode.FSK_OOK
 
+    # PLAN-27 FIX (§46.1.9 / KNOWN_DEFECTS §46.1.9): documented that `_ConstantsMeta.__setattr__` blocks ALL class attribute assignment by design — mode classes are immutable singletons; all state lives in the blackboard.
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(
             f"Cannot set {name} on class {self.__name__}; all mode constants are immutable."

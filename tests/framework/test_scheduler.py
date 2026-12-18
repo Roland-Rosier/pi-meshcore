@@ -46,7 +46,7 @@ class TestTimerScheduler:
         # Issue 15 regression: Plan-7 removed the _default_interval field. The
         # TimerScheduler now uses opt-in semantics — modules must explicitly set
         # an interval; there is no stored default used as a fallback.
-        ts = TimerScheduler(default_interval=2.0)
+        ts = TimerScheduler()
         assert not hasattr(ts, "_default_interval")
 
     def test_set_interval(self, mock_module: MagicMock) -> None:
@@ -80,7 +80,7 @@ class TestTimerScheduler:
 
         module = MagicMock()
         module.event_queue = _AlwaysFailingQueue()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, 0.01)
         ts._running = True
 
@@ -132,7 +132,7 @@ class TestTimerScheduler:
 
         module = MagicMock()
         module.event_queue = _AlwaysFailingQueue()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, 0.01)
         ts._running = True
 
@@ -278,7 +278,7 @@ class TestTimerScheduler:
 
         module = MagicMock()
         module.event_queue = _FailingQueue()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, 0.01)
         ts._running = True
 
@@ -317,7 +317,7 @@ class TestTimerScheduler:
 
         module = MagicMock()
         module.event_queue = _AlwaysFailingQueue()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, 0.01)
         ts._running = True
 
@@ -347,7 +347,7 @@ class TestTimerScheduler:
         # (Plan-11) no longer applies under opt-in: None-interval modules are inert.
         module = MagicMock()
         module.event_queue = MagicMock()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, None)
         assert ts.get_interval(module) is None
         ts._running = True
@@ -380,7 +380,7 @@ class TestTimerScheduler:
 
         module = MagicMock()
         module.event_queue = _AlwaysFailingQueue()
-        ts = TimerScheduler(default_interval=0.01)
+        ts = TimerScheduler()
         ts.register_module(module, 0.5)
         ts._running = True
 

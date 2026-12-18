@@ -410,16 +410,19 @@ class Application:
             )
             raise
         except Exception as cleanup_exc:
-            # C-1 FIX / PLAN-25 FIX (Issue 24.8): cleanup may raise an Exception (possibly an
-            # ExceptionGroup). When original_exc is present, chain it via __cause__ so BOTH
-            # the original failure and the cleanup error are preserved — the original becomes
-            # the primary raised exception and the cleanup error becomes __cause__. This holds
-            # whether original_exc is a shutdown signal (CancelledError, KeyboardInterrupt,
-            # SystemExit) or a regular Exception (e.g. RuntimeError from start_event_loop()),
-            # so neither fact is dropped.
+            # C-1 FIX / PLAN-25 FIX (Issue 24.8): cleanup may raise a regular Exception.
+            # ExceptionGroup is a BaseException (not an Exception) on Python 3.11+ and is
+            # caught by the preceding `except ExceptionGroup` handler — this handler therefore
+            # only ever catches regular Exception subclasses. When original_exc is present,
+            # chain it via __cause__ so BOTH the original failure and the cleanup error are
+            # preserved — the original becomes the primary raised exception and the cleanup
+            # error becomes __cause__. This holds whether original_exc is a shutdown signal
+            # (CancelledError, KeyboardInterrupt, SystemExit) or a regular Exception
+            # (e.g. RuntimeError from start_event_loop()), so neither fact is dropped.
             # Cross-reference: test_application.py TestCancellationSemantics
             # test_start_exception_chaining_preserves_cause.
             # PLAN-14 FIX: canonical order CancelledError→ExceptionGroup→Exception→BaseException.
+            # KNOWN_DEFECTS §46.1.27 / code_review-14.3.json item 41 / plan-27.
             if original_exc is not None:
                 raise original_exc from cleanup_exc
             raise
