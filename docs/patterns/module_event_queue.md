@@ -47,7 +47,7 @@ flowchart TB
     subgraph StopModes [StopMode Variants]
         DRAIN["DRAIN\ncancel task → await drain"]
         CANCEL_ALL["CANCEL_ALL\ndiscard queue → await"]
-        PAUSE["PAUSE\n_paused=True → sleep(0.01)"]
+        PAUSE["PAUSE\n_clears _resume_event; loop awaits .wait() (zero CPU)"]
     end
 ```
 
@@ -68,7 +68,7 @@ Single background task created by `start_event_loop()`. Processing phases per ev
 ```python
 while True:
     if self._paused:
-        await asyncio.sleep(0.01)
+        await self._resume_event.wait()
         continue
 
     event = await self.event_queue.get()
@@ -129,7 +129,7 @@ class _EventWaiter:
 |------|----------|
 | `DRAIN` | Cancel task → process remaining queue in `CancelledError` handler → await task |
 | `CANCEL_ALL` | Discard queue via `get_nowait()` loop → await task |
-| `PAUSE` | Set `_paused=True`; loop sleeps 10ms, keeps accepting events |
+| `PAUSE` | Set `_paused=True`; clears `_resume_event`; loop awaits `_resume_event.wait()` (zero CPU), keeps accepting events |
 
 ---
 

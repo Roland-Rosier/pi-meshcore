@@ -217,7 +217,8 @@ class Rfm9xSx127xModule:
     def _create_instances(self) -> dict[type[Rfm9xSx127xMode], Rfm9xSx127xMode]:
         """Build and return the ``state_instances`` cache for every known ``StateBits``."""
         instances: dict[type[Rfm9xSx127xMode], Rfm9xSx127xMode] = {}
-        for state_bit in set(StateBits):
+        # PLAN-28 FIX (§46.1.23 / KNOWN_DEFECTs §46.1.23): StateBits is an enum.Enum; iterating it yields unique members, so the set() wrapper is unnecessary (perf-only elimination). Iterating StateBits directly yields identical members.
+        for state_bit in StateBits:
             mode_instance = self._create_state_instance(state_bit)
             instances[type(mode_instance)] = mode_instance
         return instances
