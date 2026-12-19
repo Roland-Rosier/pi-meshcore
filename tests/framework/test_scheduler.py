@@ -444,23 +444,18 @@ class TestIdlePacer:
         assert task is not None and task.done()
 
     @pytest.mark.asyncio
-    async def test_idle_task_survives_put_failure(self) -> None:
-        class _FailingQueue:
-            def __init__(self) -> None:
-                self._items: list[object] = []
-                self._raised_once = False
-
+    async def test_idle_task_backoff_gates_module_after_put_failure(
+        self,
+    ) -> None:
+        class _AlwaysFullQueue:
             async def put(self, item: object) -> None:
-                if not self._raised_once:
-                    self._raised_once = True
-                    raise asyncio.QueueFull()
-                self._items.append(item)
+                raise asyncio.QueueFull()
 
             async def get(self) -> object:
-                return self._items.pop(0)
+                return None
 
         module = MagicMock()
-        module.event_queue = _FailingQueue()
+        module.event_queue = _AlwaysFullQueue()
         pacer = IdlePacer(min_interval=0.01)
         pacer.set_idle_enabled(module, True)
         await pacer.start()
@@ -469,15 +464,13 @@ class TestIdlePacer:
         ) as timeout_info:
             await asyncio.wait_for(pacer._idle_task(), timeout=0.2)
         assert isinstance(timeout_info.value, asyncio.TimeoutError)
-        # Plan-18 §5.5: a QueueFull put failure is logged as a warning (with
-        # exponential backoff), not an error, and the idle task survives it.
+        # Plan-29 FIX (Issue 4): IdlePacer backs off from failure 1
+        # (min(2 ** count, 60)); the first QueueFull put logs a warning and gates
+        # the module via _backoff_until. The idle task survives the failure (no
+        # crash).
         assert mock_logger.warning.called
-        events: list[object] = []
-        while module.event_queue._items:
-            events.append(await module.event_queue.get())
-        assert any(
-            getattr(event, "event_type", None) == EventType.IDLE for event in events
-        )
+        assert pacer._failure_count.get(module) == 1
+        assert pacer._backoff_until.get(module) is not None
         await pacer.stop()
 
     async def _collect_idle_timestamps(
@@ -551,11 +544,11 @@ class TestIdlePacer:
 
     @pytest.mark.asyncio
     async def test_idle_pacer_backoff_on_failure(self) -> None:
-        """Blocker 5.5: IdlePacer applies exponential backoff once the per-module
-        failure count exceeds 5. Fill the module queue to full so ``put()`` raises
-        ``QueueFull``; verify a warning is logged, the backoff delay increases
-        (0.0s -> 0.2s) once count > 5, and spamming stops (the module is skipped while
-        inside ``_backoff_until``).
+        """Plan-29 FIX (Issue 4): IdlePacer backs off from failure 1 with
+        ``min(2 ** count, 60)``, matching TimerScheduler's canonical pattern. A
+        single ``QueueFull`` put failure engages backoff immediately (count=1 ->
+        delay ``min(2 ** 1, 60) == 2``), gating the module so no further IDLE
+        events are posted until the window expires.
         """
         class _AlwaysFullQueue:
             def __init__(self) -> None:
@@ -579,7 +572,7 @@ class TestIdlePacer:
 
         async def fake_sleep(seconds: float) -> None:
             recorded.append(seconds)
-            if len(recorded) >= 8:
+            if len(recorded) >= 3:
                 pacer._running = False
 
         with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
@@ -589,33 +582,27 @@ class TestIdlePacer:
 
         assert mock_logger.warning.called
 
-        # Failure count exceeded 5 -> backoff engaged.
-        assert pacer._failure_count.get(module) == 6
-        # Backoff delay for the 6th failure: min(0.1 * 2**(6-5), 60) == 0.2s.
+        # Failure-1 backoff engages immediately: count=1, delay=min(2 ** 1, 60).
+        assert pacer._failure_count.get(module) == 1
         assert pacer._backoff_until.get(module) is not None
 
         warning_delays = [
             call.args[2] for call in mock_logger.warning.call_args_list if call.args
         ]
-        # Counts 1-5 log with no backoff (delay=0.0); count 6 engages backoff (delay=0.2).
-        # Issue 4 canonical fix: lazy %s formatting passes the float delay as args[2],
-        # so assert on the delivered delay values directly (not the format string).
-        assert 0.0 in warning_delays
-        assert 0.2 in warning_delays
+        assert 2 in warning_delays or 2.0 in warning_delays
 
-        # Spamming stopped after backoff engaged: put() called exactly 6 times
-        # (counts 1-6); iterations 7-8 were skipped while inside _backoff_until.
-        assert module.event_queue.put_calls == 6
+        # Spamming stopped after backoff engaged: put() called exactly once
+        # (count 1); iterations 2-3 skipped while inside _backoff_until.
+        assert module.event_queue.put_calls == 1
 
     @pytest.mark.asyncio
     async def test_idle_pacer_logging_uses_lazy_format(self) -> None:
-        # Issue 4 (Plan-21): the _idle_task warning uses the module-level logger
-        # with lazy %s formatting (canonical), not an f-string. Patch the
-        # already-bound module-level scheduler.logger directly (NOT
-        # logging.getLogger, which only affects future factory calls and would
-        # not replace the module-level logger object used by the code). Drive the
-        # QueueFull path and assert the format string retains %s placeholders
-        # while the module id / delay are passed as separate positional args.
+        """Plan-29 FIX (Issue 4): the _idle_task warning uses the module-level
+        logger with lazy %s formatting (canonical), not an f-string. Drive a
+        single QueueFull put failure and assert the format string retains %s
+        placeholders while the module id / delay are passed as separate positional
+        args.
+        """
         class _AlwaysFullQueue:
             def __init__(self) -> None:
                 self.put_calls: int = 0
@@ -638,7 +625,7 @@ class TestIdlePacer:
 
         async def fake_sleep(seconds: float) -> None:
             recorded.append(seconds)
-            if len(recorded) >= 6:
+            if len(recorded) >= 3:
                 pacer._running = False
 
         with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
@@ -665,17 +652,14 @@ class TestIdlePacer:
             # Values are passed as separate positional args, not interpolated
             # into the format string.
             assert call.args[1] is module
-            assert isinstance(call.args[2], float)
+            assert isinstance(call.args[2], int | float)
             # An f-string would embed the module id / delay text inside the
             # format string; neither pre-interpolated value must be present.
             assert str(module) not in format_string
-            assert "backoff=0.0" not in format_string
-            assert "backoff=0.2" not in format_string
 
-        # Counts 1-5 log with delay 0.0; count 6 engages backoff at 0.2s.
+        # Failure-1 backoff: count=1 -> delay=min(2 ** 1, 60)==2.
         delays = [call.args[2] for call in warning_calls]
-        assert 0.0 in delays
-        assert 0.2 in delays
+        assert 2 in delays or 2.0 in delays
 
     @pytest.mark.asyncio
     async def test_idle_pacer_backoff_efficiency(self) -> None:
@@ -1023,20 +1007,25 @@ class TestInterruptBridge:
         # busy-wait asyncio.sleep(0.001) poll. This regression proves both the
         # type contract and the functional event-driven delivery.
         #
-        # (1) Type contract: _drain_event must be an asyncio.Event, proving the
-        # drain task waits on an event rather than polling with a fixed 1ms sleep.
+        # Plan-29 FIX (Issue 2): _drain_event is created in start() (not
+        # __init__), so it is an asyncio.Event only after start().
+        #
+        # (1) Type contract: after start(), _drain_event must be an asyncio.Event,
+        # proving the drain task waits on an event rather than polling with a
+        # fixed 1ms sleep.
         bridge = InterruptBridge()
+        bridge.register_interrupt(25, mock_module)
+        await bridge.start()
         assert isinstance(bridge._drain_event, asyncio.Event)
 
         # (2) Functional delivery through the event-driven mechanism. Fill the
         # producer queue with trigger_interrupt() (which sets the drain event via
-        # loop.call_soon_threadsafe), start the bridge, and confirm the module's
-        # event_queue receives the INTERRUPT events — proving the drain no longer
-        # relies on a fixed 1ms poll.
+        # loop.call_soon_threadsafe), and confirm the module's event_queue
+        # receives the INTERRUPT events — proving the drain no longer relies on
+        # a fixed 1ms poll.
         module = MagicMock()
         module.event_queue = asyncio.Queue()
         bridge.register_interrupt(25, module)
-        await bridge.start()
         try:
             for _ in range(3):
                 bridge.trigger_interrupt(25)
@@ -1066,6 +1055,8 @@ class TestInterruptBridge:
         # asyncio.sleep. If the drain had busy-waited with sleep(0.001), the
         # patched sleep would raise and this test would fail.
         bridge = InterruptBridge()
+        # Plan-29 FIX (Issue 2): _drain_event is created in start().
+        await bridge.start()
         bridge._drain_event.set()
         bridge._running = True
         sleep_calls: list[float] = []
@@ -1699,6 +1690,8 @@ async def test_drain_sync_queue_empty_producer() -> None:
     # With sleep patched to raise, the first pass must proceed by awaiting the
     # pre-set event rather than polling with asyncio.sleep.
     bridge = InterruptBridge()
+    # Plan-29 FIX (Issue 2): _drain_event is created in start().
+    await bridge.start()
     bridge._drain_event.set()
     bridge._running = True
     sleep_calls: list[float] = []
@@ -1801,6 +1794,10 @@ async def test_interrupt_bridge_backoff_requeues() -> None:
     module.event_queue = _FailingQueue()
     bridge = InterruptBridge()
     bridge.register_interrupt(25, module)
+    # Plan-29 FIX (Issue 2): _async_trigger_queue is created in start(); init it
+    # here directly (no _interrupt_task/_drain_task) so the unit-driven
+    # _interrupt_task is the sole consumer.
+    bridge._async_trigger_queue = asyncio.Queue(maxsize=bridge._max_queue_size)
     bridge._running = True
     bridge._backoff_until[25] = time.monotonic() + 100.0  # inside backoff window
     bridge._failure_counts[25] = 6  # fc > 5 -> backoff engaged

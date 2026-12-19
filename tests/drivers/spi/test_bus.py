@@ -217,32 +217,34 @@ class TestRealSpiBusXferTimeout:
         assert bus._spidev is not None
 
 
-class TestRealSpiBusPropertiesSafeDefaults:
-    """PLAN-20 Fix 5 (M-14 regression reversal): closed ``RealSpiBus`` property
-    getters return safe defaults instead of raising ``RuntimeError``.
-
-    The factory contract returns an unopened bus (``_spidev is None``) between
-    ``create()`` and ``open()``. Properties must be readable before opening:
-    ``max_speed_hz``/``mode`` default to ``0`` and ``lsbfirst``/``no_cs`` default
-    to ``False``. Checking ``max_speed_hz > 0`` is the way to determine if the
-    bus is open and configured.
+class TestRealSpiBusPropertiesGetters:
+    """Plan-29 FIX (Issue 3 / KNOWN_DEFECTs §8.10, §13.4.14): getter/setter
+    asymmetry resolved. On an unopened bus (``_spidev is None``) the ``mode``,
+    ``lsbfirst``, and ``no_cs`` getters now raise ``RuntimeError`` to match their
+    setters; ``max_speed_hz`` still returns ``0`` because it carries the documented
+    ``is_opened`` contract (``max_speed_hz > 0`` means the bus is open+configured).
     """
 
-    _closed_property_defaults = {
-        "max_speed_hz": 0,
-        "mode": 0,
-        "lsbfirst": False,
-        "no_cs": False,
-    }
-
-    def test_each_closed_property_returns_safe_default(self) -> None:
+    def test_mode_lsbfirst_no_cs_getters_raise_on_unopened(self) -> None:
         from pi_lora.drivers.spi.bus import RealSpiBus
 
         bus = RealSpiBus(bus_number=0, device_number=0)
         assert bus._spidev is None
 
-        for name, expected in self._closed_property_defaults.items():
-            assert getattr(bus, name) == expected
+        with pytest.raises(RuntimeError, match="SPI bus not opened"):
+            _ = bus.mode
+        with pytest.raises(RuntimeError, match="SPI bus not opened"):
+            _ = bus.lsbfirst
+        with pytest.raises(RuntimeError, match="SPI bus not opened"):
+            _ = bus.no_cs
+
+    def test_max_speed_hz_getter_returns_zero_on_unopened(self) -> None:
+        from pi_lora.drivers.spi.bus import RealSpiBus
+
+        bus = RealSpiBus(bus_number=0, device_number=0)
+        assert bus._spidev is None
+        # max_speed_hz keeps the documented is_opened contract (returns 0).
+        assert bus.max_speed_hz == 0
 
 
 class _RaisingKernel:

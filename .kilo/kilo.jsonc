@@ -33,6 +33,7 @@
         "./kilo/rules/03-plan-execution-protocol.md"
       ],
       "tools": {
+        "bash": true,
         "desktop-commander_*": false
       },
       "permission": {
@@ -50,13 +51,13 @@
         },
         "bash": {
           "*": "deny",                    // Catch-all MUST go first
-          "git log": "allow",             // Specific overrides go later
-          "git ls-files": "allow",
-          "git show*": "allow",
-          "git diff*": "allow",
-          "git status*": "allow",
-          "git branch*": "allow",
-          "git blame*": "allow"
+          "git log *": "allow",           // Specific overrides go later
+          "git ls-files *": "allow",
+          "git show *": "allow",
+          "git diff *": "allow",
+          "git status *": "allow",
+          "git branch *": "allow",
+          "git blame* ": "allow"
         },
         "desktop-commander_*": "deny"
       }

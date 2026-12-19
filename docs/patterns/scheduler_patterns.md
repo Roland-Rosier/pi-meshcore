@@ -117,6 +117,8 @@ class IdlePacer:
     
     def __init__(self, min_interval: float = 0.01) -> None:  # 10ms default (Plan-4 Phase 4)
         self._idle_enabled_modules: set[Rfm9xSx127xModule] = set()
+        self._failure_count: dict[Rfm9xSx127xModule, int] = {}
+        self._backoff_until: dict[Rfm9xSx127xModule, float] = {}
         self._running = False
         self._task: asyncio.Task[None] | None = None
         self._min_interval = min_interval
@@ -126,6 +128,8 @@ class IdlePacer:
     
     def disable_idle(self, module: Rfm9xSx127xModule) -> None:
         self._idle_enabled_modules.discard(module)
+        self._failure_count.pop(module, None)
+        self._backoff_until.pop(module, None)
     
     async def start(self) -> None:
         self._running = True
@@ -139,16 +143,44 @@ class IdlePacer:
     
     async def _idle_task(self) -> None:
         while self._running:
-            await asyncio.sleep(self._min_interval)  # Rate-limited, not sleep(0)
-            if not self._running:
-                break
-            # SNAPSHOT AFTER SLEEP (Plan-14 finding 8.16 — documented)
+            now = time.monotonic()
+            served_this_iteration: bool = False
             for module in self._idle_enabled_modules:
+                # Skip a module still inside its backoff window.
+                if module in self._backoff_until and now < self._backoff_until[module]:
+                    continue
                 try:
                     await module.event_queue.put(ModuleEvent(EventType.IDLE))
-                except Exception:
-                    logger.exception("IdlePacer put failed for module")
+                    served_this_iteration = True
+                    # Success — reset failure count and drop any active backoff.
+                    self._failure_count[module] = 0
+                    if module in self._backoff_until:
+                        del self._backoff_until[module]
+                except asyncio.QueueFull:
+                    # Failure — exponential backoff applied unconditionally from
+                    # failure 1: delay = min(2 ** count, 60.0) (2s->4s->8s->16s->
+                    # 32s->60s cap). Mirrors TimerScheduler's canonical pattern.
+                    count = self._failure_count.get(module, 0) + 1
+                    self._failure_count[module] = count
+                    delay: float = min(2 ** count, 60.0)
+                    self._backoff_until[module] = now + delay
+                    logger.warning(
+                        "IdlePacer queue full for module %s, backoff=%s",
+                        module,
+                        delay,
+                    )
+            # Wakeup selection: extend the sleep to the earliest backoff expiry
+            # only when ALL enabled modules are in backoff, preserving the
+            # min_interval floor whenever any module is served.
+            if not self._idle_enabled_modules or served_this_iteration:
+                await asyncio.sleep(self._min_interval)
+            elif self._backoff_until:
+                await asyncio.sleep(max(0.0, min(self._backoff_until.values()) - now))
+            else:
+                await asyncio.sleep(self._min_interval)
 ```
+
+**Single canonical backoff pattern (PLAN-29 FIX, Issue 4):** `TimerScheduler._do_tick` and `IdlePacer._idle_task` share ONE exponential backoff formula — `min(2 ** count, 60.0)`, applied unconditionally from failure 1, sequence `2s -> 4s -> 8s -> 16s -> 32s -> 60s` cap. A successful delivery resets the failure count to 0, restarting the curve at `2 ** 1 = 2s`. The old `IdlePacer` 5-failure grace period (`if count > 5: delay = min(0.1 * (2 ** (count - 5)), 60.0)`) was removed because it contradicted the "mirrors TimerScheduler" comment and diverged from the canonical pattern. Both schedulers now back off identically.
 
 ---
 
@@ -345,6 +377,7 @@ async def _idle_task(self) -> None:
 | `asyncio.sleep(0)` in loop | 100% CPU | Use `min_interval` (default 0.01s) |
 | Unbounded `asyncio.Queue()` | OOM risk | `maxsize=10000` + drop-oldest |
 | Backoff only for custom intervals | Default interval failures ignored | Always apply backoff |
+| Backoff only after 5 failures | IdlePacer diverges from TimerScheduler | Use `min(2 ** count, 60.0)` from failure 1 |
 | `_failure_counts` not cleaned | Memory leak | Pop on `unregister_module()` |
 | Stop: set flag → cancel → lock | Race window | Lock FIRST, then flag, then cancel |
 | No try/except on `put()` | Task crashes on full queue | Wrap each `put()` in try/except |
@@ -421,3 +454,4 @@ uv run pytest tests/framework/test_interrupt_bridge_threadsafe.py -v
 3. **Backoff is unconditional** — Plan-11 proved conditional backoff loses failures
 4. **Cleanup tracking dicts** — Memory leaks are hard to detect in tests
 5. **Lock ordering in stop()** — Plan-38 proved the race window is real
+6. **Single canonical backoff** — TimerScheduler and IdlePacer MUST both use `min(2 ** count, 60.0)` applied from failure 1 with a 60s cap (Plan-29 Issue 4). The old 5-failure grace period in IdlePacer diverged from TimerScheduler and was removed.

@@ -358,9 +358,14 @@ class RealSpiBus:
         but lock leakage is prevented. Cross-reference: KNOWN_DEFECTs §3.3,
         docs/patterns/exception_handling.md Pattern 4 (asyncio.shield).
         """
-        if self._spidev is None:
-            raise RuntimeError("SPI bus not opened")
         async with lock:
+            # PLAN-29 FIX (Issue 1 / KNOWN_DEFECTs §20.1 NEW-1): _spidev is None check moved
+            # inside async with lock: block. The check was previously OUTSIDE the lock, so
+            # close() could null _spidev between the check and spidev.xfer2() without holding
+            # the lock. close() itself does not acquire the bus lock — residual race documented
+            # as known limitation; callers already handle RuntimeError("SPI bus not opened").
+            if self._spidev is None:
+                raise RuntimeError("SPI bus not opened")
             return await asyncio.wait_for(
                 asyncio.to_thread(self._spidev.xfer2, data),
                 timeout=self._xfer_timeout,
@@ -399,8 +404,6 @@ class RealSpiBus:
         # _spidev. The guard raises a clear RuntimeError first, before the generic
         # "SPI bus not opened" check.
         self._verify_patch_active()
-        if self._spidev is None:
-            raise RuntimeError("SPI bus not opened")
 
         # NOTE: spidev.SpiDev.xfer2() requires list[int] per the Cython extension API.
         # The public protocol accepts list[int] | bytearray for caller convenience,
@@ -445,16 +448,40 @@ class RealSpiBus:
                     f"SPI xfer2 data[{i}] = {byte!r} not a valid byte (0-255)"
                 )
 
-        lock = await get_bus_lock(self.bus_number)
+        # PLAN-29 FIX (Issue 5 / KNOWN_DEFECTs §8.9, §13.4.13): Bound lock
+        # acquisition with asyncio.wait_for(timeout=5.0). Without a timeout, a
+        # contended LazyAsyncLock registry or an indefinitely-held bus lock
+        # (deadlock, starvation) would hang xfer2() forever. On timeout raise
+        # SpiBusError so callers can handle it; the bus itself is NOT closed —
+        # the lock may release later and the bus remains usable.
+        try:
+            lock = await asyncio.wait_for(
+                get_bus_lock(self.bus_number), timeout=5.0
+            )
+        except asyncio.TimeoutError as err:
+            logger.warning(
+                "SPI xfer2 lock acquisition timeout on bus %d (5.0s). "
+                "Bus lock may be held by a deadlocked or slow transfer.",
+                self.bus_number,
+            )
+            raise SpiBusError(
+                f"SPI xfer2 lock acquisition timeout on bus {self.bus_number} "
+                f"after 5.0s. Bus lock may be held by another transfer."
+            ) from err
+
         # PLAN-17 FIX (§3.3): Shield the critical section from cancellation.
         # Prevents lock release while worker thread executes spidev.xfer2().
+        # The timeout here surfaces from _xfer2_with_lock's internal wait_for
+        # (timeout=self._xfer_timeout); on timeout the hardware-reset recovery
+        # closes the bus (PLAN-23 FIX §34.3.6). The previous single try block
+        # had two consecutive `except asyncio.TimeoutError` handlers — the first
+        # caught every timeout and the second (close recovery) was unreachable
+        # dead code, so close() never ran on transfer timeout. Split into a
+        # lock-acquisition timeout handler (raise, no close) and a transfer
+        # timeout handler (close recovery).
         try:
             return await asyncio.shield(self._xfer2_with_lock(lock, data))
-        except asyncio.CancelledError:
-            # Shield exits, lock released (by _xfer2_with_lock's async with),
-            # then CancelledError propagates. Correct semantics.
-            raise
-        except asyncio.TimeoutError as err:  # noqa: UP041
+        except asyncio.TimeoutError as err:
             logger.warning(
                 "SPI xfer2 timeout on bus %d (%.1fs). Closing bus; caller must reopen.",
                 self.bus_number, self._xfer_timeout,
@@ -468,7 +495,7 @@ class RealSpiBus:
                     "Failed to close SPI bus %d.%d after timeout: %s",
                     self.bus_number, self.device_number, close_err
                 )
-            timeout_error = SpiBusError(
+            timeout_error: SpiBusError = SpiBusError(
                 f"SPI xfer2 timeout on bus {self.bus_number} after {self._xfer_timeout}s. "
                 f"Bus is now closed. Call bus.open() before retrying."
             )
@@ -480,6 +507,10 @@ class RealSpiBus:
             if close_exc is not None:
                 raise timeout_error from close_exc
             raise timeout_error from err
+        except asyncio.CancelledError:
+            # Shield exits, lock released (by _xfer2_with_lock's async with),
+            # then CancelledError propagates. Correct semantics.
+            raise
 
     # PLAN-20: Restore safe default (Plan-14 regression fix). Factory contract:
     # create() returns unopened bus; properties readable before open(). Return 0/False
@@ -520,14 +551,18 @@ class RealSpiBus:
     # for unconfigured state. Check max_speed_hz > 0 to verify bus is open+configured.
     @property
     def mode(self) -> int:
-        """SPI mode setting. Returns 0 if bus not opened."""
-        if self._spidev is not None:
-            # PLAN-XX FIX (Item 6): Explicit return type instead of blanket no-any-return suppression.
-            # mode returned Any because spidev.SpiDev lacks stubs, so self._spidev.mode is Any.
-            # Explicit cast(int, ...) fixes it.
-            # Cross-reference: KNOWN_DEFECTs.md Section 6.
-            return cast(int, self._spidev.mode)
-        return 0
+        """SPI mode setting.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
+        # PLAN-29 FIX (Issue 3 / KNOWN_DEFECTs §8.10, §13.4.14): mode/lsbfirst/no_cs
+        # getters now raise RuntimeError when bus unopened, matching their setters.
+        # max_speed_hz still returns 0 (documented is_opened contract: max_speed_hz > 0
+        # means bus is open+configured). Eliminates silent-default asymmetry.
+        if self._spidev is None:
+            raise RuntimeError("SPI bus not opened. Call open() first.")
+        return cast(int, self._spidev.mode)
 
     @mode.setter
     def mode(self, value: int) -> None:
@@ -550,14 +585,18 @@ class RealSpiBus:
     # for unconfigured state. Check max_speed_hz > 0 to verify bus is open+configured.
     @property
     def lsbfirst(self) -> bool:
-        """Whether least significant bit comes first. Returns False if bus not opened."""
-        if self._spidev is not None:
-            # PLAN-XX FIX (Item 6): Explicit return type instead of blanket no-any-return suppression.
-            # lsbfirst returned Any because spidev.SpiDev lacks stubs, so self._spidev.lsbfirst is Any.
-            # Explicit cast(bool, ...) fixes it.
-            # Cross-reference: KNOWN_DEFECTs.md Section 6.
-            return cast(bool, self._spidev.lsbfirst)
-        return False
+        """Whether least significant bit comes first.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
+        # PLAN-29 FIX (Issue 3 / KNOWN_DEFECTs §8.10, §13.4.14): mode/lsbfirst/no_cs
+        # getters now raise RuntimeError when bus unopened, matching their setters.
+        # max_speed_hz still returns 0 (documented is_opened contract: max_speed_hz > 0
+        # means bus is open+configured). Eliminates silent-default asymmetry.
+        if self._spidev is None:
+            raise RuntimeError("SPI bus not opened. Call open() first.")
+        return cast(bool, self._spidev.lsbfirst)
 
     @lsbfirst.setter
     def lsbfirst(self, value: bool) -> None:
@@ -580,14 +619,18 @@ class RealSpiBus:
     # for unconfigured state. Check max_speed_hz > 0 to verify bus is open+configured.
     @property
     def no_cs(self) -> bool:
-        """Whether chip select is disabled. Returns False if bus not opened."""
-        if self._spidev is not None:
-            # PLAN-XX FIX (Item 6): Explicit return type instead of blanket no-any-return suppression.
-            # no_cs returned Any because spidev.SpiDev lacks stubs, so self._spidev.no_cs is Any.
-            # Explicit cast(bool, ...) fixes it.
-            # Cross-reference: KNOWN_DEFECTs.md Section 6.
-            return cast(bool, self._spidev.no_cs)
-        return False
+        """Whether chip select is disabled.
+
+        Raises:
+            RuntimeError: If the bus is not opened. Call open() first.
+        """
+        # PLAN-29 FIX (Issue 3 / KNOWN_DEFECTs §8.10, §13.4.14): mode/lsbfirst/no_cs
+        # getters now raise RuntimeError when bus unopened, matching their setters.
+        # max_speed_hz still returns 0 (documented is_opened contract: max_speed_hz > 0
+        # means bus is open+configured). Eliminates silent-default asymmetry.
+        if self._spidev is None:
+            raise RuntimeError("SPI bus not opened. Call open() first.")
+        return cast(bool, self._spidev.no_cs)
 
     @no_cs.setter
     def no_cs(self, value: bool) -> None:

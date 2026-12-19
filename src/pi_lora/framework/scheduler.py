@@ -342,24 +342,27 @@ class IdlePacer:
                 try:
                     await module.event_queue.put(ModuleEvent(EventType.IDLE))
                     served_this_iteration = True
-                    # Success — reset failure count and drop any active backoff
-                    # window so the next failure restarts the exponential curve at
-                    # 0.1s (mirrors TimerScheduler's recovery reset).
+                     # Success — reset failure count and drop any active backoff
+                     # window so the next failure restarts the exponential curve at
+                     # 2s (count=1 → 2**1, mirrors TimerScheduler's recovery reset).
                     self._failure_count[module] = 0
                     if module in self._backoff_until:
                         del self._backoff_until[module]
                 except asyncio.QueueFull:
                     # Failure — increment per-module failure count and apply
-                    # exponential backoff: after 5 consecutive failures the delay
-                    # grows 0.1s -> 0.2s -> ... -> 60s cap, bounding spam to a
-                    # logarithmic rate (mirrors TimerScheduler's
-                    # min(2 ** failure_count, 60) pattern).
+                    # exponential backoff from failure 1: delay grows 2s -> 4s ->
+                    # 8s -> 16s -> 32s -> 60s cap, bounding spam to a logarithmic
+                    # rate (mirrors TimerScheduler's min(2 ** count, 60) pattern).
                     count = self._failure_count.get(module, 0) + 1
                     self._failure_count[module] = count
-                    delay: float = 0.0
-                    if count > 5:  # Cap at 5 failures before backoff engages
-                        delay = min(0.1 * (2 ** (count - 5)), 60.0)
-                        self._backoff_until[module] = now + delay
+                    # PLAN-29 FIX (Issue 4 / KNOWN_DEFECTs §26.2.4.19, §26.2.4.20): IdlePacer now
+                    # backs off from failure 1 with min(2 ** count, 60), matching TimerScheduler's
+                    # canonical backoff pattern. Removed the 5-failure grace period that caused the
+                    # documented/code mismatch (comment said "mirrors TimerScheduler" but code
+                    # waited 5 failures). Documentation updated in
+                    # docs/patterns/scheduler_patterns.md to reflect single canonical pattern.
+                    delay: float = min(2 ** count, 60.0)
+                    self._backoff_until[module] = now + delay
                     # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level
                     # logger + lazy %s formatting (canonical), not an f-string.
                     logger.warning(
@@ -374,10 +377,10 @@ class IdlePacer:
             # idle rates are low, <100 Hz). If precise pacing becomes required, implement
             # elapsed-time compensation: sleep max(0, min_interval - elapsed).
             #
-            # PLAN-18 FIX (Issue B): Wakeup selection by module state. The naive
-            # min(min_interval, earliest_backoff) is a NO-OP here: exponential
-            # backoff floors at 0.2s (count=6), which always exceeds min_interval
-            # (0.01s), so min() always returns min_interval and never extends the
+             # PLAN-18 FIX (Issue B): Wakeup selection by module state. The naive
+             # min(min_interval, earliest_backoff) is a NO-OP here: exponential
+             # backoff floors at 2s (count=1 → 2**1), which always exceeds min_interval
+             # (0.01s), so min() always returns min_interval and never extends the
             # sleep — a fully-backoff set would keep spinning at ~10ms. The correct
             # approach (see KNOWN_DEFECTs.md and
             # docs/patterns/scheduler_patterns.md) only extends the sleep to the
@@ -392,10 +395,11 @@ class IdlePacer:
                 # until the earliest expiry instead of spinning on min_interval.
                 await asyncio.sleep(max(0.0, min(self._backoff_until.values()) - now))
             else:
-                # Every enabled module failed to put but none is in a backoff window
-                # (failure count <= 5, backoff not yet engaged) → keep the base idle
-                # floor instead of calling min() on an empty dict, which would raise
-                # TypeError. Cross-reference: KNOWN_DEFECTs.md Section 8 / Issue B.
+                 # Every enabled module failed to put but none is in a backoff window
+                 # (impossible now that backoff engages from failure 1, retained as a
+                 # safe guard) → keep the base idle floor instead of calling min() on
+                 # an empty dict, which would raise TypeError. Cross-reference:
+                 # KNOWN_DEFECTs.md Section 8 / Issue B.
                 await asyncio.sleep(self._min_interval)
 
 
@@ -472,9 +476,7 @@ class InterruptBridge:
         )
         # Async consumer queue for the event loop thread. Drained from
         # _trigger_queue by _drain_sync_queue; read by _interrupt_task.
-        self._async_trigger_queue: asyncio.Queue[int] = asyncio.Queue(
-            maxsize=self._max_queue_size
-        )
+        self._async_trigger_queue: asyncio.Queue[int] | None = None
         # H-7 FIX (NR-5 atomicity): protects the compound get_nowait()+
         # put_nowait() drop-oldest operation in trigger_interrupt() so the
         # "drop oldest to make room for newest" sequence is atomic across the
@@ -487,7 +489,7 @@ class InterruptBridge:
         # Scheduler fix: drain task waits on an asyncio.Event set by
         # trigger_interrupt() instead of busy-waiting (see
         # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)').
-        self._drain_event: asyncio.Event = asyncio.Event()
+        self._drain_event: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
         self._drain_task: asyncio.Task[None] | None = None
         # Scheduler fix: capture the event loop once in start() and reuse it here
@@ -563,7 +565,7 @@ class InterruptBridge:
             # Scheduler fix: _loop read is atomic with queue ops under trigger_lock.
             # See docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
             loop = self._loop
-            if loop is not None:
+            if loop is not None and self._drain_event is not None:
                 # Scheduler fix: use captured loop from start() (Plan-17). See
                 # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
                 with contextlib.suppress(RuntimeError, AttributeError):
@@ -575,6 +577,13 @@ class InterruptBridge:
         # trigger_interrupt() can use call_soon_threadsafe from GPIO threads. See
         # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
         self._loop = asyncio.get_running_loop()
+        # PLAN-29 FIX (Issue 2 / KNOWN_DEFECTs §20.1 NEW-6): _async_trigger_queue and
+        # _drain_event created here after self._loop capture, not in __init__(). Creating
+        # asyncio.Queue/asyncio.Event before a running event loop binds them to the wrong/no
+        # loop — drain task never wakes. All access sites are None-guarded so pre-start calls
+        # (e.g. stop() before start()) do not crash with AttributeError.
+        self._async_trigger_queue = asyncio.Queue(maxsize=self._max_queue_size)
+        self._drain_event = asyncio.Event()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._interrupt_task())
         if self._drain_task is None or self._drain_task.done():
@@ -592,39 +601,46 @@ class InterruptBridge:
         # trigger_interrupt() does not check _running and can queue items in _trigger_queue
         # after the lock is released. Both _drain_sync_queue and _interrupt_task exit on
         # _running=False, so items would be lost. Process all pending interrupts here.
-        # Drain _async_trigger_queue (already in async queue)
-        while not self._async_trigger_queue.empty():
-            try:
-                gpio_pin = self._async_trigger_queue.get_nowait()
-                module = self._interrupt_map.get(gpio_pin)
-                if module:
-                    with contextlib.suppress(asyncio.QueueFull, AttributeError):
-                        module.event_queue.put_nowait(
-                            ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
-                        )
-            except asyncio.QueueEmpty:
-                break
+        # Drain _async_trigger_queue (already in async queue). None-guarded: the queue is
+        # created in start() (Plan-29 FIX Issue 2), so stop() before start() sees None and
+        # this drain is skipped (no consumer queue to empty).
+        if self._async_trigger_queue is not None:
+            while not self._async_trigger_queue.empty():
+                try:
+                    gpio_pin = self._async_trigger_queue.get_nowait()
+                    module = self._interrupt_map.get(gpio_pin)
+                    if module:
+                        with contextlib.suppress(asyncio.QueueFull, AttributeError):
+                            module.event_queue.put_nowait(
+                                ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
+                            )
+                except asyncio.QueueEmpty:
+                    break
 
-        # Drain _trigger_queue (thread-safe producer queue) by running drain logic inline
-        while True:
-            try:
-                gpio_pin = self._trigger_queue.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                self._async_trigger_queue.put_nowait(gpio_pin)
-            except asyncio.QueueFull:
-                # Drop oldest to make room (same policy as trigger_interrupt)
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    self._async_trigger_queue.get_nowait()
+        # Drain _trigger_queue (thread-safe producer queue) by running drain logic inline.
+        # None-guarded: _async_trigger_queue is created in start() (Plan-29 FIX Issue 2),
+        # so stop() before start() sees None and this producer drain is skipped — there is
+        # no consumer queue to empty. mypy --strict requires the guard for the | None type.
+        if self._async_trigger_queue is not None:
+            while True:
+                try:
+                    gpio_pin = self._trigger_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
                     self._async_trigger_queue.put_nowait(gpio_pin)
-                # Now process the newly added item
-                module = self._interrupt_map.get(gpio_pin)
-                if module:
-                    with contextlib.suppress(asyncio.QueueFull, AttributeError):
-                        module.event_queue.put_nowait(
-                            ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
-                        )
+                except asyncio.QueueFull:
+                    # Drop oldest to make room (same policy as trigger_interrupt)
+                    with contextlib.suppress(asyncio.QueueEmpty):
+                        self._async_trigger_queue.get_nowait()
+                        self._async_trigger_queue.put_nowait(gpio_pin)
+                    # Now process the newly added item
+                    module = self._interrupt_map.get(gpio_pin)
+                    if module:
+                        with contextlib.suppress(asyncio.QueueFull, AttributeError):
+                            module.event_queue.put_nowait(
+                                ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
+                            )
 
         # Now safe to cancel tasks — all queued interrupts processed
         if self._task and not self._task.done():
@@ -656,31 +672,40 @@ class InterruptBridge:
         pre-filled producer.
         """
         while self._running:
-            if self._trigger_queue.empty():
+            if self._trigger_queue.empty() and self._drain_event is not None:
                 await self._drain_event.wait()
                 self._drain_event.clear()
-            while True:
-                try:
-                    gpio_pin = self._trigger_queue.get_nowait()
-                except queue.Empty:
-                    break  # Nothing left to drain; await the next event signal
-                try:
-                    self._async_trigger_queue.put_nowait(gpio_pin)
-                except asyncio.QueueFull:
-                    # Should not happen if both queues share maxsize and the
-                    # consumer keeps up, but handle gracefully with a
-                    # drop-oldest policy.
+            # None-guarded for mypy --strict: _async_trigger_queue is | None (created in
+            # start(), Plan-29 FIX Issue 2). The drain task only runs after start(), so the
+            # queue is non-None at runtime; the guard satisfies the type checker and guards
+            # the pre-start edge defensively.
+            if self._async_trigger_queue is not None:
+                while True:
                     try:
-                        self._async_trigger_queue.get_nowait()
+                        gpio_pin = self._trigger_queue.get_nowait()
+                    except queue.Empty:
+                        break  # Nothing left to drain; await the next event signal
+                    try:
                         self._async_trigger_queue.put_nowait(gpio_pin)
-                    except asyncio.QueueEmpty:
-                        pass
+                    except asyncio.QueueFull:
+                        # Should not happen if both queues share maxsize and the
+                        # consumer keeps up, but handle gracefully with a
+                        # drop-oldest policy.
+                        try:
+                            self._async_trigger_queue.get_nowait()
+                            self._async_trigger_queue.put_nowait(gpio_pin)
+                        except asyncio.QueueEmpty:
+                            pass
 
     async def _interrupt_task(self) -> None:
         # Scheduler fix: exponential backoff on queue put failure (Phase 25 backoff
         # pattern; Plan-27 InterruptBridge backoff bug — check before consuming).
         # See docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
         while self._running:
+            # None-guard: _async_trigger_queue is created in start() (Plan-29 FIX Issue 2),
+            # so a bridge not yet started has no consumer queue. Break — no-op.
+            if self._async_trigger_queue is None:
+                break
             # Get interrupt from queue
             gpio_pin = await self._async_trigger_queue.get()
             module = self._interrupt_map.get(gpio_pin)

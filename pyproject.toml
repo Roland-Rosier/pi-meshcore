@@ -353,6 +353,12 @@ ignore = [
 # so the warning is suppressed here.
 "src/pi_lora/drivers/rfm9x_sx127x_module.py" = ["UP041"]
 
+# RealSpiBus intentionally uses explicit ``asyncio.TimeoutError`` (the canonical
+# async timeout) in xfer2()'s lock-acquisition and transfer-timeout handlers
+# (Plan-29 FIX Issue 5 / Plan-23 FIX §34.3.6). ruff's UP041 prefers the builtin
+# alias; the explicit choice is intentional, so the warning is suppressed here.
+"src/pi_lora/drivers/spi/bus.py" = ["UP041"]
+
 [tool.ruff.lint.isort]
 
 known-first-party = ["pi_lora.drivers", "pi_lora.cli", "tests.fakes"]
