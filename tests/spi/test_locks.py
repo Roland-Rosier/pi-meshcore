@@ -58,6 +58,18 @@ class _ExceptionLock:
         """Raise the configured error on entry (no acquisition performed)."""
         raise self._error
 
+    async def async_acquire(
+        self, *, blocking: bool = True, timeout: float | None = None
+    ) -> bool:
+        """Raise the configured error on acquisition.
+
+        Plan-29 FIX (Issue 5): ``RealSpiBus.xfer2`` acquires the per-bus lock via
+        ``asyncio.wait_for(lock.async_acquire(), timeout=5.0)`` inside
+        ``_xfer2_with_lock``, so this fixture exercises that path: an unacquirable
+        lock surfaces its acquisition failure rather than being masked.
+        """
+        raise self._error
+
     async def __aexit__(
         self,
         exc_type: type[BaseException] | None,

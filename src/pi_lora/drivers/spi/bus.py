@@ -358,18 +358,40 @@ class RealSpiBus:
         but lock leakage is prevented. Cross-reference: KNOWN_DEFECTs §3.3,
         docs/patterns/exception_handling.md Pattern 4 (asyncio.shield).
         """
-        async with lock:
-            # PLAN-29 FIX (Issue 1 / KNOWN_DEFECTs §20.1 NEW-1): _spidev is None check moved
-            # inside async with lock: block. The check was previously OUTSIDE the lock, so
-            # close() could null _spidev between the check and spidev.xfer2() without holding
-            # the lock. close() itself does not acquire the bus lock — residual race documented
-            # as known limitation; callers already handle RuntimeError("SPI bus not opened").
+        # PLAN-29 FIX (Issue 5 / KNOWN_DEFects §8.9, §13.4.13): The `async with
+        # lock:` acquisition previously had no timeout, so an indefinitely-held bus
+        # lock (deadlock/starvation) would hang xfer2() forever. Bound the
+        # acquisition with asyncio.wait_for(lock.async_acquire(), timeout=5.0); on
+        # asyncio.TimeoutError raise SpiBusError WITHOUT closing the bus — the lock
+        # may release later and the bus remains usable. Cross-reference: plan-29.md.
+        try:
+            await asyncio.wait_for(lock.async_acquire(), timeout=5.0)
+        except asyncio.TimeoutError as err:
+            logger.warning(
+                "SPI xfer2 lock acquisition timeout on bus %d (5.0s). "
+                "Bus lock may be held by a deadlocked or slow transfer.",
+                self.bus_number,
+            )
+            raise SpiBusError(
+                f"SPI xfer2 lock acquisition timeout on bus {self.bus_number} "
+                f"after 5.0s. Bus lock may be held by another transfer."
+            ) from err
+
+        try:
+            # PLAN-29 FIX (Issue 1 / KNOWN_DEFects §20.1 NEW-1): _spidev is None check moved
+            # inside lock scope (after explicit async_acquire). close() could null _spidev
+            # between the check and spidev.xfer2() without releasing the lock first; holding
+            # the lock here still guards against concurrent transfers. close() itself does
+            # not acquire the bus lock — residual race documented as known limitation;
+            # callers already handle RuntimeError("SPI bus not opened").
             if self._spidev is None:
                 raise RuntimeError("SPI bus not opened")
             return await asyncio.wait_for(
                 asyncio.to_thread(self._spidev.xfer2, data),
                 timeout=self._xfer_timeout,
             )
+        finally:
+            lock.async_release()
 
     async def xfer2(self, data: list[int] | bytearray | bytes) -> list[int]:
         """Transfer data through the SPI bus.
@@ -508,8 +530,8 @@ class RealSpiBus:
                 raise timeout_error from close_exc
             raise timeout_error from err
         except asyncio.CancelledError:
-            # Shield exits, lock released (by _xfer2_with_lock's async with),
-            # then CancelledError propagates. Correct semantics.
+            # Shield exits, lock released (by _xfer2_with_lock's try/finally
+            # async_release), then CancelledError propagates. Correct semantics.
             raise
 
     # PLAN-20: Restore safe default (Plan-14 regression fix). Factory contract:

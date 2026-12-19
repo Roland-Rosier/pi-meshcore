@@ -407,3 +407,61 @@ class TestRealSpiBusTimeoutErrorChain:
             assert isinstance(exc_info.value.__cause__, TimeoutError)
             assert bus._spidev is None
             assert isinstance(exc_info.value, RuntimeError)
+
+
+class TestRealSpiBusLockAcquisitionTimeout:
+    """Plan-29 FIX (Issue 5 / KNOWN_DEFects §8.9, §13.4.13): xfer2 bounds the
+    per-bus lock acquisition with ``asyncio.wait_for(timeout=5.0)`` inside
+    ``_xfer2_with_lock``. Holding the lock from a *separate* task makes
+    ``async_acquire`` time out after ~5s, raising ``SpiBusError`` without closing
+    the bus — the negative test proving the acquisition timeout raises instead
+    of hanging forever.
+
+    Cross-reference: Fix 5 (both lock acquisition points bounded) and the
+    transfer-timeout close-recovery (PLAN-23 §34.3.6), which is preserved
+    separately in :class:`TestRealSpiBusTimeoutErrorChain`.
+    """
+
+    @pytest.mark.asyncio
+    async def test_lock_held_by_other_task_raises_spi_bus_error(self) -> None:
+        import asyncio
+
+        from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+        from pi_lora.drivers.spi.locks import get_bus_lock
+
+        # Acquire the shared per-bus lock for bus 0 and hold it from a
+        # *separate* task so the current task's xfer2 cannot acquire it and
+        # times out (holding it from the same task would instead raise the
+        # "current task already holding this lock" RuntimeError, not the
+        # timeout path this test targets).
+        held_lock = await get_bus_lock(0)
+
+        async def _hold_forever() -> None:
+            async with held_lock:
+                await asyncio.sleep(3600)
+
+        holder = asyncio.create_task(_hold_forever())
+        try:
+            await asyncio.sleep(0.05)  # let the holder acquire the lock
+            assert held_lock.locked() is True
+
+            with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+                bus = RealSpiBus(bus_number=0, device_number=0)
+                bus.open()
+                # Fix 3 getter sanity: opened + configured returns > 0.
+                assert bus.max_speed_hz > 0
+
+                start = time.monotonic()
+                with pytest.raises(SpiBusError) as exc_info:
+                    await bus.xfer2([1, 2, 3])
+                elapsed = time.monotonic() - start
+
+                # Bounded ~5s acquisition timeout, NOT an infinite hang.
+                assert elapsed < 15.0
+                assert isinstance(exc_info.value, RuntimeError)
+                # Fix 5: lock-acquisition timeout does NOT close the bus.
+                assert bus._spidev is not None
+        finally:
+            if not holder.done():
+                holder.cancel()
+            await asyncio.gather(holder, return_exceptions=True)
