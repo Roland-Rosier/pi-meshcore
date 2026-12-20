@@ -19,7 +19,6 @@ from __future__ import annotations
 import io
 import json
 import sys
-from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,6 +29,7 @@ from pi_lora.cli.config import (
     list_assemblies,
     show_config,
 )
+from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.framework.exceptions import (
     AssemblyNotFoundError,
     DeviceAttachmentNotFoundError,
@@ -217,26 +217,32 @@ class TestShowConfigCli:
 
     @pytest.mark.asyncio
     async def test_show_config_json(self) -> None:
-        """Verify show-config --json outputs valid JSON."""
+        """Verify show-config --json outputs valid JSON for a RadioInstanceConfig.
+
+        PLAN-30 FIX (Issue 5 / KNOWN_DEFECTs §33.4.13): _serialize() now only
+        serialises RadioInstanceConfig; any other dataclass falls through to
+        `return obj`, so json.dumps raises TypeError on it. This test therefore
+        constructs a real RadioInstanceConfig (the type show-config actually
+        returns) to exercise the allowlisted path, replacing the stale
+        MockRadioConfig dataclass that encoded the old insecure behavior.
+        """
         capture = io.StringIO()
         mock_application = MagicMock()
 
-        @dataclass
-        class MockRadioConfig:
-            module_name: str = "lora_pi_434_868"
-            spi_device_id: int = 0
-            ce_number: int = 0
-            device_name: str = "RFM95"
-            min_radio_freq_hz: int = 868000000
-            max_radio_freq_hz: int = 915000000
-            osc_freq_hz: int | None = 32000000
-            family_name: str = "RFM9X"
-            test_invalid_frequencies_hz: tuple[int, ...] = (434000000,)
-            dio_gpio_mappings: tuple[str, ...] = ("DIO0:GPIO25", "DIO5:GPIO24")
-            antenna_type: str | None = "parabolic"
-            antenna_gain_db: float | None = 25.0
-
-        mock_result = MockRadioConfig()
+        mock_result = RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=(434000000,),
+            dio_gpio_mappings=("DIO0:GPIO25", "DIO5:GPIO24"),
+            antenna_type="parabolic",
+            antenna_gain_db=25.0,
+        )
         mock_application.get_assembly_config = AsyncMock(return_value=mock_result)
         exit_code = await _run_show_config(
             capture, mock_application, assembly_name="default", spi=None, ce=None, json_output=True, config_file=None
@@ -244,6 +250,8 @@ class TestShowConfigCli:
         assert exit_code == 0
         parsed = json.loads(capture.getvalue())
         assert isinstance(parsed, dict)
+        assert parsed["module_name"] == "lora_pi_434_868"
+        assert parsed["device_name"] == "RFM95"
 
 
 class TestShowConfigCustomConfig:

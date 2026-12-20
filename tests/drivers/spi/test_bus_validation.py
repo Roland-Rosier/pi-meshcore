@@ -31,8 +31,8 @@ def test_xfer_timeout_rejects_infinity_and_nan() -> None:
     with pytest.raises(ValueError, match="finite"):
         RealSpiBus(bus_number=0, device_number=0, xfer_timeout=float('nan'))
 
-    # Test > 3600s upper bound
-    with pytest.raises(ValueError, match="3600"):
+    # Test > 60s upper bound (PLAN-30 FIX Issue 3: bound tightened 3600 -> 60)
+    with pytest.raises(ValueError, match="60"):
         RealSpiBus(bus_number=0, device_number=0, xfer_timeout=4000)
 
     # Test valid value accepted

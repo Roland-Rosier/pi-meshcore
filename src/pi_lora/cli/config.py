@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -68,6 +69,13 @@ def _format_config_text(config: RadioInstanceConfig) -> str:
 
 def _format_config_json(config: RadioInstanceConfig | list[RadioInstanceConfig]) -> str:
     """Return JSON serialization of a RadioInstanceConfig or list thereof."""
+    # PLAN-30 FIX (Issue 5 / KNOWN_DEFECTs §33.4.13): _serialize must not recursively
+    # serialize any dataclass other than RadioInstanceConfig, or sensitive fields
+    # (API keys/credentials) in future dataclasses could leak into JSON output.
+    # Root cause: the old fallback used hasattr(obj, '__dataclass_fields__'), which
+    # serialises every dataclass it sees. Fix mechanism: an explicit allowlist that
+    # only permits the known-safe RadioInstanceConfig (handled above); any other
+    # dataclass falls through to `return obj` unchanged. Cross-reference: plan-30.md.
     def _serialize(obj: Any) -> Any:
         if isinstance(obj, RadioInstanceConfig):
             return {
@@ -84,11 +92,12 @@ def _format_config_json(config: RadioInstanceConfig | list[RadioInstanceConfig])
                 "antenna_type": obj.antenna_type,
                 "antenna_gain_db": obj.antenna_gain_db,
             }
-        if hasattr(obj, '__dataclass_fields__'):
-            return {
-                field: _serialize(getattr(obj, field))
-                for field in obj.__dataclass_fields__
-            }
+        # Allowlist of known-safe dataclass types. RadioInstanceConfig is handled by
+        # the explicit branch above; any other dataclass is treated as opaque to
+        # prevent sensitive fields from leaking into JSON. See KNOWN_DEFECTs §33.4.13.
+        known_safe_types: frozenset[type] = frozenset({RadioInstanceConfig})
+        if dataclasses.is_dataclass(obj) and type(obj) not in known_safe_types:
+            return obj
         if isinstance(obj, list | tuple):
             return [_serialize(item) for item in obj]
         return obj

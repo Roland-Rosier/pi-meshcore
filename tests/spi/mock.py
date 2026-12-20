@@ -72,6 +72,18 @@ class MockSpiBus:
         fixed at construction via MockSpiBusFactory.create().
         Cross-reference: code_review-24.1.json finding 24.11.
         """
+        # PLAN-30 FIX (Issue 4 / KNOWN_DEFECTs §33.4.12): Mirror RealSpiBus.open()
+        # re-open guard so MockSpiBus honors the same SPI bus lifecycle contract.
+        # <Root cause>: MockSpiBus.open() set self._opened = True unconditionally,
+        # so a double-open silently reset registers instead of raising, diverging
+        # from RealSpiBus semantics. <Fix>: raise RuntimeError when already open,
+        # matching RealSpiBus.open()'s exact guard and f-string format.
+        # Cross-reference: plan-30.md.
+        if self._opened:
+            raise RuntimeError(
+                f"SPI bus {self.bus_number}.{self.device_number} already open. "
+                "Call close() before open()."
+            )
         self._opened = True
         self._registers = {}
 

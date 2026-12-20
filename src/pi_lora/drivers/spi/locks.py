@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sys
 import threading
 from typing import Any, Protocol, Self, cast
@@ -41,10 +43,17 @@ class SpiLock(Protocol):
     sync context manager methods are NOT declared in this protocol because they
     are only valid after async acquisition; declaring them would imply they can
     be used directly without awaiting get_bus_lock(), which is not the case.
-    Callers should use ``async with lock:`` or ``await lock.async_acquire()``.
+     Callers should use ``async with lock:`` or ``await lock.async_acquire()``.
 
-    The registry hands back a single shared instance per bus number so that
-    transfers on the same bus never interleave.
+     Release methods: ``async_release()`` (async context) and ``green_release()``
+     (sync/greenlet context) are the ONLY release methods declared here.
+     ``release()`` is intentionally absent from this protocol because the concrete
+     :class:`aiologic.Lock` returned by :func:`get_bus_lock` has no ``release``
+     method — verified at runtime: ``hasattr(aiologic.Lock(), "release") is False``.
+     Declaring ``release()`` would reintroduce an AttributeError at runtime and
+     violate Liskov conformance with the concrete :class:`aiologic.Lock`.
+     The registry hands back a single shared instance per bus number so that
+     transfers on the same bus never interleave.
     """
 
     async def __aenter__(self) -> Self: ...
@@ -66,13 +75,30 @@ class SpiLock(Protocol):
     # ``release``; renaming to ``release`` reintroduces an AttributeError at runtime.
     def async_release(self) -> None: ...
     def green_release(self) -> None: ...
+    # PLAN-30 FIX (Issue 2 / KNOWN_DEFECTs §5.14, §8.12, §13.4.16): ``green_release``
+    # is the sync release of the concrete :class:`aiologic.Lock`; ``release()`` is
+    # deliberately omitted from the SpiLock protocol.
+    # Root cause: :class:`aiologic.Lock` exposes no ``release`` method
+    # (``hasattr(aiologic.Lock(), "release") is False``); declaring ``release()``
+    # would violate Liskov conformance and raise AttributeError at runtime.
+    # Fix mechanism: only ``async_release()`` and ``green_release()`` are declared;
+    # the protocol docstring documents this explicitly. Cross-reference: plan-30.md.
     def locked(self) -> bool: ...
 
 
-# LAZY INITIALIZATION - no aiologic import at module level
+# LAZY INITIALIZation - no aiologic import at module level
 _registry: LazyAsyncLock = LazyAsyncLock()
 _aiologic_module: Any = None
 _bus_locks: dict[int, Any] = {}
+
+# PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): Named timeout for bounded
+# registry lock acquisition in get_bus_lock(). Bound the otherwise-unbounded
+# await _registry.acquire() with asyncio.wait_for(..., timeout=LOCK_ACQUIRE_TIMEOUT);
+# on asyncio.TimeoutError raise SpiBusError WITHOUT closing the bus (lock may
+# release later). Cross-reference: plan-30.md.
+LOCK_ACQUIRE_TIMEOUT: float = 5.0
+
+logger = logging.getLogger(__name__)
 
 
 # PLAN-22 FIX (Item 5): Lazily verifies the single-registry invariant on the
@@ -136,7 +162,28 @@ async def get_bus_lock(bus_number: int) -> SpiLock:
         except ImportError as e:
             raise ImportError("aiologic is required for SPI locking. Install with: pip install aiologic") from e
 
-    registry_lock = await _registry.acquire()
+    # PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): bound registry lock
+    # acquisition with LOCK_ACQUIRE_TIMEOUT; on asyncio.TimeoutError raise
+    # SpiBusError WITHOUT closing bus (lock may release later). Cross-reference:
+    # plan-30.md.
+    try:
+        registry_lock = await asyncio.wait_for(
+            _registry.acquire(), timeout=LOCK_ACQUIRE_TIMEOUT
+        )
+    except TimeoutError as err:
+        logger.warning(
+            "SPI registry lock acquisition timeout on bus lock registry "
+            "(%.1fs). Lock may be held by another caller.",
+            LOCK_ACQUIRE_TIMEOUT,
+        )
+        # Lazy import to avoid the circular dependency bus.py -> locks.py -> bus.py.
+        from .bus import SpiBusError
+
+        raise SpiBusError(
+            f"SPI registry lock acquisition timeout after "
+            f"{LOCK_ACQUIRE_TIMEOUT}s. Bus lock may be held by another caller."
+        ) from err
+
     async with registry_lock:
         if bus_number not in _bus_locks:
             _bus_locks[bus_number] = _aiologic_module.Lock()

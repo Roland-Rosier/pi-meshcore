@@ -20,7 +20,7 @@ import math
 import threading
 from typing import Any, Protocol, cast
 
-from .locks import SpiLock, get_bus_lock
+from .locks import LOCK_ACQUIRE_TIMEOUT, SpiLock, get_bus_lock
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +234,13 @@ class RealSpiBus:
                 f"got {xfer_timeout!r} (None is not a valid timeout)"
             )
         # NEW: Reject infinity, NaN, and excessively large timeouts
-        if not math.isfinite(self._xfer_timeout) or self._xfer_timeout > 3600:
+        # PLAN-30 FIX (Issue 3 / KNOWN_DEFECTs §33.4.10): xfer_timeout upper bound tightened from 3600s to 60.0s.
+        # Root cause: an SPI transfer allowed to hang for an hour masks hardware/driver failures as valid timeouts.
+        # Fix mechanism: cap the upper-bound comparison at 60.0s and update the error message to the new bound.
+        # Cross-reference: plan-30.md.
+        if not math.isfinite(self._xfer_timeout) or self._xfer_timeout > 60.0:
             raise ValueError(
-                f"xfer_timeout must be finite and <= 3600s; got {self._xfer_timeout!r}"
+                f"xfer_timeout must be finite and <= 60s; got {self._xfer_timeout!r}"
             )
         # spidev.SpiDev has no stubs; use Any to suppress attr-defined errors.
         self._spidev: Any | None = None
@@ -358,23 +362,30 @@ class RealSpiBus:
         but lock leakage is prevented. Cross-reference: KNOWN_DEFECTs §3.3,
         docs/patterns/exception_handling.md Pattern 4 (asyncio.shield).
         """
-        # PLAN-29 FIX (Issue 5 / KNOWN_DEFects §8.9, §13.4.13): The `async with
+        # PLAN-29 FIX (Issue 5 / KNOWN_DEFECTs §8.9, §13.4.13): The `async with
         # lock:` acquisition previously had no timeout, so an indefinitely-held bus
         # lock (deadlock/starvation) would hang xfer2() forever. Bound the
-        # acquisition with asyncio.wait_for(lock.async_acquire(), timeout=5.0); on
-        # asyncio.TimeoutError raise SpiBusError WITHOUT closing the bus — the lock
-        # may release later and the bus remains usable. Cross-reference: plan-29.md.
+        # acquisition with asyncio.wait_for(lock.async_acquire(),
+        # timeout=LOCK_ACQUIRE_TIMEOUT); on asyncio.TimeoutError raise SpiBusError
+        # WITHOUT closing the bus — the lock may release later and the bus remains
+        # usable. Cross-reference: plan-29.md.
+        # PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): replace the 5.0s magic
+        # literal with the named LOCK_ACQUIRE_TIMEOUT constant. Cross-reference:
+        # plan-30.md.
         try:
-            await asyncio.wait_for(lock.async_acquire(), timeout=5.0)
+            await asyncio.wait_for(
+                lock.async_acquire(), timeout=LOCK_ACQUIRE_TIMEOUT
+            )
         except asyncio.TimeoutError as err:
             logger.warning(
-                "SPI xfer2 lock acquisition timeout on bus %d (5.0s). "
+                "SPI xfer2 lock acquisition timeout on bus %d (%.1fs). "
                 "Bus lock may be held by a deadlocked or slow transfer.",
                 self.bus_number,
+                LOCK_ACQUIRE_TIMEOUT,
             )
             raise SpiBusError(
                 f"SPI xfer2 lock acquisition timeout on bus {self.bus_number} "
-                f"after 5.0s. Bus lock may be held by another transfer."
+                f"after {LOCK_ACQUIRE_TIMEOUT}s. Bus lock may be held by another transfer."
             ) from err
 
         try:
@@ -471,24 +482,28 @@ class RealSpiBus:
                 )
 
         # PLAN-29 FIX (Issue 5 / KNOWN_DEFECTs §8.9, §13.4.13): Bound lock
-        # acquisition with asyncio.wait_for(timeout=5.0). Without a timeout, a
-        # contended LazyAsyncLock registry or an indefinitely-held bus lock
-        # (deadlock, starvation) would hang xfer2() forever. On timeout raise
-        # SpiBusError so callers can handle it; the bus itself is NOT closed —
-        # the lock may release later and the bus remains usable.
+        # acquisition with asyncio.wait_for(timeout=LOCK_ACQUIRE_TIMEOUT). Without
+        # a timeout, a contended LazyAsyncLock registry or an indefinitely-held
+        # bus lock (deadlock, starvation) would hang xfer2() forever. On timeout
+        # raise SpiBusError so callers can handle it; the bus itself is NOT closed
+        # — the lock may release later and the bus remains usable.
+        # PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): replace the 5.0s magic
+        # literal with the named LOCK_ACQUIRE_TIMEOUT constant. Cross-reference:
+        # plan-30.md.
         try:
             lock = await asyncio.wait_for(
-                get_bus_lock(self.bus_number), timeout=5.0
+                get_bus_lock(self.bus_number), timeout=LOCK_ACQUIRE_TIMEOUT
             )
         except asyncio.TimeoutError as err:
             logger.warning(
-                "SPI xfer2 lock acquisition timeout on bus %d (5.0s). "
+                "SPI xfer2 lock acquisition timeout on bus %d (%.1fs). "
                 "Bus lock may be held by a deadlocked or slow transfer.",
                 self.bus_number,
+                LOCK_ACQUIRE_TIMEOUT,
             )
             raise SpiBusError(
                 f"SPI xfer2 lock acquisition timeout on bus {self.bus_number} "
-                f"after 5.0s. Bus lock may be held by another transfer."
+                f"after {LOCK_ACQUIRE_TIMEOUT}s. Bus lock may be held by another transfer."
             ) from err
 
         # PLAN-17 FIX (§3.3): Shield the critical section from cancellation.
