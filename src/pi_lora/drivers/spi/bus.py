@@ -330,6 +330,17 @@ class RealSpiBus:
                 exception is chained as __cause__. Caller may retry close() to
                 determine if the FD was already closed by the kernel (EBADF)
                 or is still open (retry succeeds).
+
+        .. warning:: FD leak limitation:
+            If ``spidev.close()`` raises an ``OSError`` (e.g. ``EBADF`` when the
+            kernel already closed the descriptor, or a transient kernel failure),
+            the OS file descriptor may remain open until ``close()`` is retried
+            successfully or the process exits. The ``_spidev`` reference is
+            preserved (not cleared to ``None``) precisely so the caller *can*
+            retry. Callers MUST retry ``close()`` after a failure until it
+            succeeds, or accept the fd leak until process exit. This is a known
+            spidev-library limitation, not a bug in this wrapper.
+            Cross-reference: KNOWN_DEFECTs.md §20.1 NEW-3, plan-31.md.
         """
         if self._spidev is not None:
             try:
@@ -339,8 +350,14 @@ class RealSpiBus:
                     "Failed to close SPI bus %d.%d: %s. Handle reference NOT cleared to prevent FD leak.",
                     self.bus_number, self.device_number, err
                 )
+                # PLAN-31 FIX (NEW-3 / KNOWN_DEFECTs §20.1): SpiBusError message now documents
+                # that on close() failure the OS fd may leak until close() is retried or process
+                # exits. _spidev reference preserved for caller retry per plan-21 fix. Documentation
+                # only — zero behavior change.
                 raise SpiBusError(
-                    f"SPI bus close failed: {err}"
+                    f"SPI bus close failed: {err}. "
+                    f"OS file descriptor may be leaked until close() is retried "
+                    f"or process exits. _spidev reference preserved for retry."
                 ) from err
             else:
                 # PLAN-21 FIX (Issue 2 / KNOWN_DEFECTs §30.3, §32.1, §33.1):

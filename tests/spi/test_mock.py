@@ -66,6 +66,19 @@ class TestMockSpiBus:
         bus.close()
         assert bus._opened is False
 
+    def test_open_double_raises_already_open(self) -> None:
+        """Re-opening an already-open MockSpiBus raises RuntimeError.
+
+        PLAN-30 FIX (Issue 4 / KNOWN_DEFECTs §33.4.12): MockSpiBus.open() mirrors
+        RealSpiBus.open()'s re-open guard, raising RuntimeError when the bus is
+        already open so a double-open cannot silently reset registers.
+        """
+        bus = MockSpiBus(bus_number=0, device_number=1)
+        bus.open()
+        with pytest.raises(RuntimeError) as exc_info:
+            bus.open()
+        assert "already open" in str(exc_info.value)
+
     @pytest.mark.asyncio
     async def test_xfer2_raises_when_not_opened(self) -> None:
         bus = MockSpiBus()

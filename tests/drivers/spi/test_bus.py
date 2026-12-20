@@ -465,3 +465,40 @@ class TestRealSpiBusLockAcquisitionTimeout:
             if not holder.done():
                 holder.cancel()
             await asyncio.gather(holder, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_lock_mock_timeout_raises_spi_bus_error(self) -> None:
+        """Mocking get_bus_lock to time out raises SpiBusError at the lock
+        acquisition point (Plan-29 FIX Issue 5 / §8.9, §13.4.13).
+
+        The lock is acquired via ``asyncio.wait_for(get_bus_lock(...),
+        timeout=...)``; forcing ``get_bus_lock`` to raise
+        ``asyncio.TimeoutError`` triggers the ``except asyncio.TimeoutError``
+        branch that raises :class:`SpiBusError` without closing the bus.
+        """
+        import asyncio
+        from typing import Any
+        from unittest.mock import patch
+
+        import pi_lora.drivers.spi.bus as bus_module
+        from pi_lora.drivers.spi.bus import RealSpiBus, SpiBusError
+        from tests.fakes import create_fake_spi_dev, spidev_kernel_patch
+
+        async def _lock_timeout(
+            *_args: Any, **_kwargs: Any
+        ) -> asyncio.TimeoutError:
+            raise TimeoutError()
+
+        with spidev_kernel_patch(create_fake_spi_dev(module_type="rfm95w")):
+            bus = RealSpiBus(bus_number=0, device_number=0)
+            bus.open()
+            assert bus.max_speed_hz > 0
+
+            with patch.object(
+                bus_module, "get_bus_lock", side_effect=_lock_timeout
+            ), pytest.raises(SpiBusError) as exc_info:
+                await bus.xfer2([1, 2, 3])
+
+            # Lock-acquisition timeout does NOT close the bus (bus stays usable).
+            assert bus._spidev is not None
+            assert isinstance(exc_info.value, RuntimeError)

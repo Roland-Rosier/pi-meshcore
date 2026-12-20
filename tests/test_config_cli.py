@@ -253,6 +253,25 @@ class TestShowConfigCli:
         assert parsed["module_name"] == "lora_pi_434_868"
         assert parsed["device_name"] == "RFM95"
 
+    def test_format_config_json_passthrough_non_allowlist_dataclass(self) -> None:
+        """A non-allowlisted dataclass passes through _serialize unchanged.
+
+        PLAN-30 FIX (Issue 5 / KNOWN_DEFECTs §33.4.13): _serialize() only
+        serialises RadioInstanceConfig; any other dataclass falls through to
+        ``return obj`` unchanged, so ``json.dumps`` raises TypeError on it. This
+        proves the opaque passthrough contract at the public entry point.
+        """
+        from dataclasses import dataclass
+
+        from pi_lora.cli.config import _format_config_json
+
+        @dataclass
+        class _UnlistedDataclass:
+            secret: str = "leak"
+
+        with pytest.raises(TypeError):
+            _format_config_json(_UnlistedDataclass())
+
 
 class TestShowConfigCustomConfig:
     """Tests for custom config file option."""

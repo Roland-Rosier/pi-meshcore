@@ -80,6 +80,45 @@ async def _rollback_pending(
         raise ExceptionGroup("rollback failed", rollback_errors)
 
 
+async def _rollback_on_load_failure(
+    pending_modules: list[Rfm9xSx127xModule],
+    pending_by_id: dict[DeviceIdentity, Rfm9xSx127xModule],
+    scheduler: Scheduler,
+    original_exc: BaseException,
+) -> None:
+    """Shared rollback-and-reset logic for the load_from_config failure handlers.
+
+    Called by the three ``except`` clauses (CancelledError, ExceptionGroup,
+    Exception) so a load failure unregisters every pending module, resets the main
+    tracking to empty, and re-raises the caller's caught exception to preserve
+    cancellation / exception-group semantics for the caller.
+
+    Rollback shield: ``asyncio.shield`` ensures the rollback completes even if the
+    enclosing scope is cancelled. Without shield, a CancelledError during rollback
+    leaves modules registered in the scheduler (resource leak).
+    """
+    try:
+        await asyncio.shield(_rollback_pending(pending_modules, scheduler))
+    except (Exception, ExceptionGroup) as rollback_exc:
+        # _rollback_pending raises the aggregated ExceptionGroup (scheduler
+        # unregister failures). Re-raise it chained to the caller's caught
+        # exception to preserve group identity (CR-29-3 / Plan-22).
+        pending_modules.clear()
+        pending_by_id.clear()
+        logger.warning(
+            "Rolled back pending modules on load failure; main "
+            "tracking reset empty"
+        )
+        raise rollback_exc from original_exc
+    pending_modules.clear()
+    pending_by_id.clear()
+    logger.warning(
+        "Rolled back pending modules on load failure; main "
+        "tracking reset empty"
+    )
+    raise original_exc from None
+
+
 class DuplicateDeviceIdentityError(RadioInstanceError):
     """Raised when a ``DeviceIdentity`` already exists in the manager during load."""
 
@@ -225,87 +264,33 @@ class ModuleManager:
                 # can unregister exactly the modules the scheduler owns.
                 pending_modules.append(module)
                 pending_by_id[device_key] = module
-            except (Exception, asyncio.CancelledError) as original_exc:
-                # REVIEWer NOTE: This deliberately catches (Exception, asyncio.CancelledError) ONLY.
-                # KeyboardInterrupt/SystemExit are NOT caught because:
-                #   - They are shutdown signals, not recoverable errors
-                #   - Async cleanup (await scheduler.unregister_module) during shutdown may hang
-                #     (event loop closing/closed → RuntimeError)
-                #   - This is a KNOWN LIMITATION documented in KNOWN_DEFECTS.md
-                #   - Mitigation: Process exits shortly after; OS reclaims resources
-                #   - Do NOT change to catch BaseException without verifying shutdown safety
-                #
-                # Locations 1 & 2 (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md). Two invariants
-                # that must NOT regress:
-                #
-                # [1] Rollback on ALL exceptions, INCLUDING CancelledError.
-                #     Plan-25 (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md) originally *committed* (did NOT roll back)
-                #     on CancelledError: pending modules were left registered in
-                #     the scheduler instead of unregistered. That leaked resources
-                #     because Application._cleanup_partial_start() only tracked
-                #     self.module_manager._started_modules (modules appended AFTER
-                #     init_spi_bus() succeeded), so a module committed on
-                #     CancelledError lived in module_manager.get_all_modules()
-                #     but was absent from _started_modules -> never cleaned.
-                #     Rolling back on every caught exception unregisters every
-                #     pending module. asyncio.CancelledError is a BaseException,
-                #     NOT an Exception, in Python 3.13, so it is NOT matched by
-                #     `except Exception` alone; the explicit
-                #     `(Exception, asyncio.CancelledError)` tuple catches it so
-                #     it rolls back too. The caller (Application) then cleans ALL
-                #     modules uniformly via get_all_modules() -- the caller owns
-                #     cleanup after any exception.
-                #
-                # [2] Catch Exception only (plus CancelledError). KeyboardInterrupt,
-                #     SystemExit, and GeneratorExit are shutdown signals, NOT
-                #     recoverable errors. They are NOT matched by
-                #     `(Exception, asyncio.CancelledError)`, so they propagate
-                #     immediately with no async operation running. During process
-                #     shutdown the event loop may be closing or already closed, so
-                #     an async cleanup (await scheduler.unregister_module()) would
-                #     raise RuntimeError and hang shutdown. Let them propagate.
-                #
-                # Plan-25: asyncio.shield protects rollback from cancellation. If the original
-                # exception was CancelledError (or a new cancellation arrives), the rollback
-                # still completes fully — no partial unregister leaves dangling scheduler refs.
-                try:
-                    await asyncio.shield(_rollback_pending(pending_modules, scheduler))
-                # Plan-25: Catch ExceptionGroup from scheduler.unregister_module()
-                # which raises ExceptionGroup (scheduler.py:659). ExceptionGroup is BaseException,
-                # not Exception. Match Application.stop() pattern (application.py:217).
-                # PLAN-22 FIX (Issue 32.3.13): cross-reference code_review-28.6. The _rollback_pending
-                # handler (module_manager.py) raises the aggregated ExceptionGroup produced there;
-                # this handler re-raises it unchanged to preserve the original group identity.
-                except (Exception, ExceptionGroup) as rollback_exc:
-                    # Plan-25: when unregister failures aggregate into an ExceptionGroup,
-                    # main tracking must still reset and the "rolled back" warning must
-                    # still be emitted (H-12 / test_module_manager_rollback_aggregates_errors
-                    # asserts both). Clear pending lists and log before raising the
-                    # aggregated group so the Phase 24 (rolled back on load failure) warning path is not regressed.
-                    pending_modules.clear()
-                    pending_by_id.clear()
-                    logger.warning(
-                        "Rolled back pending modules on load failure; main "
-                        "tracking reset empty"
-                    )
-                    if isinstance(rollback_exc, ExceptionGroup):
-                        # REVIEWer anti-regression (durable summary: docs/plan_summaries/2026_10_08_hardening_spike.md, Module Manager Plan-25):
-                        # _rollback_pending already created the ExceptionGroup with message
-                        # "rollback failed" and all exceptions. Re-wrapping in a NEW
-                        # ExceptionGroup with the same message loses the original
-                        # group identity (different container, same children). Just re-raise the
-                        # existing group with cause chaining to preserve identity.
-                        # Do NOT wrap again — _rollback_pending already produces the correct
-                        # ExceptionGroup.
-                        raise rollback_exc from original_exc
-                    raise rollback_exc from original_exc
-                pending_modules.clear()
-                pending_by_id.clear()
-                logger.warning(
-                    "Rolled back pending modules on load failure; main "
-                    "tracking reset empty"
+            except asyncio.CancelledError as original_exc:
+                # PLAN-31 FIX (CR-29-3): split the combined
+                # `except (Exception, asyncio.CancelledError)` handler into three
+                # separate clauses so an ExceptionGroup raised by
+                # scheduler.register_module() / module.set_scheduler_registration()
+                # during the load loop is caught and rolled back instead of
+                # propagating uncaught (resource leak).
+                # Root cause: ExceptionGroup is a BaseException (not an Exception)
+                # in Python 3.11+, so the combined handler never matched it.
+                # Fix: separate `except asyncio.CancelledError`,
+                # `except ExceptionGroup`, `except Exception` handlers in canonical
+                # ordering per docs/exception_handling.md Pattern 3; ExceptionGroup
+                # precedes Exception. Shared rollback-and-reset logic extracted to
+                # _rollback_on_load_failure for DRY.
+                # Cross-reference: KNOWN_DEFECTs.md §13.1.3, §20.1;
+                # docs/exception_handling.md, docs/coding_culture.md.
+                await _rollback_on_load_failure(
+                    pending_modules, pending_by_id, scheduler, original_exc
                 )
-                raise
+            except ExceptionGroup as original_exc:
+                await _rollback_on_load_failure(
+                    pending_modules, pending_by_id, scheduler, original_exc
+                )
+            except Exception as original_exc:
+                await _rollback_on_load_failure(
+                    pending_modules, pending_by_id, scheduler, original_exc
+                )
 
         # Plan-13: whole loop succeeded -- commit pending to main tracking
         # so callers see a fully consistent set. Only now is self.modules and

@@ -61,6 +61,32 @@ class TestLockRegistry:
         lock_neg_again = await get_bus_lock(-1)
         assert lock_neg is lock_neg_again
 
+    def test_get_bus_lock_timeout_raises_spi_bus_error(self) -> None:
+        """get_bus_lock() bounds the registry acquisition with a timeout.
+
+        PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): the registry
+        acquisition is wrapped in ``asyncio.wait_for(..., timeout=...)`` and the
+        resulting ``asyncio.TimeoutError`` is converted to :class:`SpiBusError`
+        (lazily imported from ``.bus``). Mocking ``_registry.acquire`` to raise
+        ``asyncio.TimeoutError`` exercises this branch.
+        """
+        from unittest.mock import patch
+
+        import pi_lora.drivers.spi.locks as locks_module
+        from pi_lora.drivers.spi.bus import SpiBusError
+
+        # LazyAsyncLock uses __slots__ (no __dict__), so its instance ``acquire``
+        # is read-only and cannot be patched directly. Patch the module-level
+        # ``_registry`` attribute with a MagicMock and drive ``.acquire`` to raise
+        # ``asyncio.TimeoutError`` instead.
+        def _raise_timeout() -> asyncio.TimeoutError:
+            raise TimeoutError()
+
+        with patch.object(locks_module, "_registry") as mock_registry:
+            mock_registry.acquire.side_effect = _raise_timeout
+            with pytest.raises(SpiBusError):
+                asyncio.run(get_bus_lock(0))
+
     def test_registry_thread_safety(self) -> None:
         """The registry hands back one instance across threads/event-loops.
 

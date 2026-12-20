@@ -827,6 +827,62 @@ class TestLoadFromConfig:
         assert len(mm.modules_by_id) == 0
         assert any("rolled back" in msg.lower() for msg in caplog.messages)
 
+    @pytest.mark.asyncio
+    async def test_load_from_config_exceptiongroup_rolls_back(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """CR-29-3: an ExceptionGroup raised by scheduler.register_module() on the
+        2nd module now rolls back the 1st pending module.
+
+        ExceptionGroup is a BaseException (not Exception) in Python 3.11+, so the
+        pre-fix combined ``except (Exception, asyncio.CancelledError)`` never matched
+        it, leaving modules registered (resource leak). The split handler now catches
+        ``ExceptionGroup`` and rolls back via ``_rollback_on_load_failure`` so main
+        tracking is reset empty and the pending module is unregistered.
+        """
+        mm = ModuleManager()
+        radio_configs = _make_test_radio_configs()
+        scheduler = Scheduler()
+
+        module0: object = object()
+        _call_count: int = 0
+
+        def _construct(*_args: object, **_kwargs: object) -> object:
+            nonlocal _call_count
+            _call_count += 1
+            return module0
+
+        contained: tuple[Exception, ...] = (
+            RuntimeError("register timer failed"),
+            RuntimeError("register idle failed"),
+        )
+
+        real_register = scheduler.register_module
+
+        def _fail_register(*_args: object, **_kwargs: object) -> None:
+            nonlocal _call_count
+            _call_count += 1
+            if _call_count >= 2:
+                raise ExceptionGroup("register errors", contained)
+            real_register(*_args, **_kwargs)
+
+        with (
+            mock.patch(
+                "pi_lora.drivers.rfm9x_sx127x_module.Rfm9xSx127xModule",
+                side_effect=_construct,
+            ),
+            mock.patch.object(
+                scheduler, "register_module", side_effect=_fail_register
+            ),
+            pytest.raises(ExceptionGroup),
+        ):
+            await mm.load_from_config(radio_configs, scheduler)
+
+        assert len(mm.modules) == 0
+        assert len(mm.modules_by_id) == 0
+        assert module0 not in scheduler.timer_scheduler._registered
+        assert any("rolled back" in msg.lower() for msg in caplog.messages)
+
 
 class TestEmptyConfig:
     """Verify ModuleManager handles empty config gracefully."""
