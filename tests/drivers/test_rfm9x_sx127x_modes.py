@@ -29,7 +29,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from pi_lora.drivers.blackboard_keys import _INIT_DONE_NOTIFIER_KEY
+from pi_lora.drivers.blackboard_keys import (
+    _INIT_DONE_NOTIFIER_KEY,
+    _SCHEDULER_REGISTRATION_KEY,
+)
 from pi_lora.drivers.rfm9x_sx127x_blackboard import Blackboard
 from pi_lora.drivers.rfm9x_sx127x_modes import (
     ErrorState,
@@ -43,6 +46,7 @@ from pi_lora.drivers.rfm9x_sx127x_modes import (
 from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
 from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.framework.events import EventType, InitDoneEvent
+from pi_lora.framework.protocols import SchedulerRegistration
 from pi_lora.types import StateBits
 
 
@@ -141,3 +145,24 @@ def test_state_bits_mapping_from_bits_returns_class() -> None:
     mapped = StateBitsMapping.from_bits(StateBits.FSK_OOK_SLEEP)
     assert mapped.value is FskOokSleepState
     assert mapped.value.STATE_BITS is StateBits.FSK_OOK_SLEEP
+
+
+def test_opt_in_to_scheduler_accepts_valid_scheduler_registration() -> None:
+    """A valid SchedulerRegistration double has set_timer_interval/set_idle_enabled called."""
+    module = _make_mock_module()
+    bb = Blackboard()
+    sched = MagicMock(spec=SchedulerRegistration)
+    bb.set(_SCHEDULER_REGISTRATION_KEY, sched)
+    Rfm9xSx127xMode()._opt_in_to_scheduler(module, bb, interval=0.1, idle_enabled=True)
+    sched.set_timer_interval.assert_called_once_with(module, 0.1)
+    sched.set_idle_enabled.assert_called_once_with(module, True)
+
+
+def test_opt_in_to_scheduler_skips_non_conforming_blackboard_value() -> None:
+    """A non-conforming value under the scheduler key is skipped without AttributeError."""
+    module = _make_mock_module()
+    bb = Blackboard()
+    bb.set(_SCHEDULER_REGISTRATION_KEY, "not-a-scheduler")
+    Rfm9xSx127xMode()._opt_in_to_scheduler(module, bb, interval=0.1, idle_enabled=True)
+    # No AttributeError raised; the non-conforming value is silently skipped.
+    assert bb.get(_SCHEDULER_REGISTRATION_KEY) == "not-a-scheduler"

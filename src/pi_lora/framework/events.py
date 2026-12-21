@@ -105,7 +105,7 @@ class InitDoneEvent:
 
     final_state: StateBits
     success: bool
-    detail: str = ""  # PLAN-9 FIX (Issue): add InitDoneEvent payload; see docs/coding_culture.md and framework/events.py
+    detail: str = ""  # PLAN-9 FIX (Issue): add InitDoneEvent payload; see docs/coding_culture.md
 
 
 class EventHandler(Generic[T], Protocol):
@@ -119,4 +119,4 @@ def is_state_change_event(event: ModuleEvent[Any]) -> TypeGuard[ModuleEvent[Stat
 
 
 def is_init_done_event(event: ModuleEvent[Any]) -> TypeGuard[ModuleEvent[InitDoneEvent]]:
-    return event.event_type == EventType.INIT_DONE  # PLAN-9 FIX (Issue): add is_init_done_event TypeGuard; see docs/coding_culture.md and framework/events.py
+    return event.event_type == EventType.INIT_DONE  # PLAN-9 FIX (Issue): add is_init_done_event TypeGuard; see docs/coding_culture.md

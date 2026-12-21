@@ -493,10 +493,21 @@ class Rfm9xSx127xModule:
                         elif event.event_type == EventType.IDLE:
                             await self.current_state_instance.on_idle(self, self._blackboard)
                         elif event.event_type == EventType.INTERRUPT:
-                            gpio_pin: int = 0
+                            # PLAN-32 FIX (Issue 1 / KNOWN_DEFECTs §38.3.3 / code_review-10.1 finding 7):
+                            # INTERRUPT event payload is not an InterruptEvent. Dropping the dispatch
+                            # rather than defaulting gpio_pin=0 prevents routing the interrupt to the
+                            # wrong radio driver (which would corrupt that driver's state). Log a
+                            # warning so the misconfiguration is visible.
                             if isinstance(event.payload, InterruptEvent):
-                                gpio_pin = event.payload.gpio_pin
-                            await self.current_state_instance.on_interrupt(gpio_pin, self, self._blackboard)
+                                await self.current_state_instance.on_interrupt(
+                                    event.payload.gpio_pin, self, self._blackboard
+                                )
+                            else:
+                                logger.warning(
+                                    "INTERRUPT event payload is not an InterruptEvent; "
+                                    "dropping dispatch to avoid routing the interrupt to "
+                                    "the wrong radio driver.",
+                                )
                         else:
                             await self.current_state_instance.on_event(event, self, self._blackboard)
                 except NotImplementedError:

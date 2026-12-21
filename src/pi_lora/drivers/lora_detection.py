@@ -144,7 +144,11 @@ class LoRaModuleDetector:
                 except AttributeError:
                     # Test double without close method — ignore
                     pass
-                except Exception as e:
+# PLAN-32 FIX (Issue 2 / KNOWN_DEFECTs §46.1.1 / code_review-14.3 items 1, 5):
+# Catch only OSError (IOError is an alias for OSError in Python 3.11+).
+# spidev.close() raises OSError on OS-level failures; programming errors
+# (TypeError, RuntimeError, etc.) must propagate rather than be masked.
+                except OSError as e:
                     logger.warning(
                         "Failed to close SPI device for CE %s: %s", module.ce_pin, e
                     )
@@ -413,7 +417,7 @@ class LoRaModuleDetector:
     def validate_config(self, config: LoRaModuleConfig) -> list[ValidationResult]:
         """Validate the given configuration against the currently detected hardware.
 
-        :param config: The user-spected configuration.
+        :param config: The user-specified configuration.
         :return: A list of ValidationResult objects for each CE pin.
         """
         results = []

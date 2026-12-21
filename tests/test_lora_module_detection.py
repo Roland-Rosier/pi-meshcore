@@ -28,9 +28,28 @@ if project_root not in sys.path:
     sys.path.append(project_root)
     print(f"✅ Added project root to sys.path: {project_root}")
 
+from unittest.mock import patch
+
 import pytest
 
 from fakes import FakeSpiDev
+from pi_lora.drivers.lora_detection import LoRaModuleDetector, logger
+from pi_lora.drivers.lora_module import LoRaModule
+
+
+class _CloseFakeSpiDev:
+    """Minimal SPI device whose close() raises a caller-supplied exception."""
+
+    def __init__(self, ce_pin: int, close_exc: Exception) -> None:
+        self.ce_pin = ce_pin
+        self._close_exc = close_exc
+        self._opened = False
+
+    def open(self, bus: int, device: int) -> None:
+        self._opened = True
+
+    def close(self) -> None:
+        raise self._close_exc
 
 
 class TestLoRaModuleDetection:
@@ -193,8 +212,41 @@ class TestEdgeCases:
         assert fake.get_register(0x42) == 0x00
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def _make_detector_with_close_fake(close_exc: Exception) -> tuple[LoRaModuleDetector, _CloseFakeSpiDev]:
+    """Build a LoRaModuleDetector with one module whose spi_device.close() raises close_exc."""
+    fake = _CloseFakeSpiDev(ce_pin=0, close_exc=close_exc)
+    module = LoRaModule.__new__(LoRaModule)
+    module.ce_pin = 0
+    module.spi_device = fake
+    detector = LoRaModuleDetector.__new__(LoRaModuleDetector)
+    detector.modules = [module]
+    return detector, fake
+
+
+class TestLoRaModuleDetectorExit:
+    """Tests for LoRaModuleDetector.__exit__ close-path exception handling."""
+
+    def test_close_oserror_is_swallowed_and_logged(self) -> None:
+        """OSError from spi_device.close() must be logged and swallowed."""
+        detector, _ = _make_detector_with_close_fake(
+            OSError("SPI device could not be closed")
+        )
+        with patch.object(logger, "warning") as mock_warning:
+            detector.__exit__(None, None, None)
+        mock_warning.assert_called_once()
+        assert module_spi_device_is_none(detector)
+
+    def test_close_typeerror_propagates(self) -> None:
+        """TypeError (programming error) from spi_device.close() must propagate."""
+        detector, _ = _make_detector_with_close_fake(
+            TypeError("spi_device.close() contract violated")
+        )
+        with pytest.raises(TypeError):
+            detector.__exit__(None, None, None)
+
+
+def module_spi_device_is_none(detector: LoRaModuleDetector) -> bool:
+    return detector.modules[0].spi_device is None
 
 
 

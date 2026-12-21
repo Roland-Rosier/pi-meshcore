@@ -562,10 +562,12 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
             interval: Timer interval in seconds (None to skip timer opt-in).
             idle_enabled: Whether to enable IDLE events.
         """
-        # PLAN-8 FIX (Issue §14.12): Centralize scheduler opt-in via blackboard key.
-        # Prevents duplication across operational state classes.
-        sched = cast(SchedulerRegistration, blackboard.get(_SCHEDULER_REGISTRATION_KEY))
-        if sched is not None:
+        # PLAN-32 FIX (Issue 4 / KNOWN_DEFECTs §38.4.5 / code_review-10.1 findings 3-4):
+        # cast() is a compile-time mypy hint only — it performs no runtime check.
+        # SchedulerRegistration is @runtime_checkable, so isinstance() guards against
+        # non-conforming blackboard values that would raise AttributeError at runtime.
+        sched = blackboard.get(_SCHEDULER_REGISTRATION_KEY)
+        if sched is not None and isinstance(sched, SchedulerRegistration):
             if interval is not None:
                 sched.set_timer_interval(module, interval)
             if idle_enabled:

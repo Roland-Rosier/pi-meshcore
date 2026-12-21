@@ -14,6 +14,7 @@
 
 """Tests for ``Rfm9xSx127xModule`` state management context."""
 
+import asyncio
 import gc
 import os
 import unittest.mock
@@ -33,6 +34,8 @@ from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.drivers.spi.bus import SpiBusError
 from pi_lora.framework.events import (
     EventType,
+    InterruptEvent,
+    ModuleEvent,
     is_state_change_event,
 )
 from tests.spi.mock import MockSpiBusFactory
@@ -387,3 +390,62 @@ class TestInitSpiBusSuppression:
             mock_warning.assert_called_once()
             # create() ran before open(), so the bus reference was still assigned.
             assert module.spi_bus is not None
+
+
+class TestInterruptEventDispatch:
+    """Fix #1 (PLAN-32): INTERRUPT event payload validation.
+
+    A valid ``InterruptEvent`` payload routes the interrupt to ``on_interrupt`` with
+    the correct ``gpio_pin``. A non-``InterruptEvent`` payload (including ``None``) is
+    a misconfiguration: the dispatch is dropped rather than defaulting ``gpio_pin=0``,
+    and ``logger.warning`` surfaces it.
+    """
+
+    @pytest.mark.asyncio
+    async def test_interrupt_event_interrupt_event_payload_calls_on_interrupt(
+        self,
+    ) -> None:
+        """Happy path: ``InterruptEvent(gpio_pin=7)`` dispatches ``on_interrupt`` once
+        with ``gpio_pin=7`` (byte-for-byte equivalent to the pre-fix behavior)."""
+        config = _make_radio_config()
+        module = Rfm9xSx127xModule(config, StateBits.FSK_OOK_SLEEP)
+        module.current_state_instance.on_interrupt = unittest.mock.AsyncMock()
+        interrupt_event = ModuleEvent(
+            event_type=EventType.INTERRUPT,
+            payload=InterruptEvent(gpio_pin=7),
+        )
+        module.event_queue.put_nowait(interrupt_event)
+        await module.start_event_loop()
+        try:
+            await asyncio.sleep(0.05)
+            module.current_state_instance.on_interrupt.assert_awaited_once_with(
+                7, module, module._blackboard
+            )
+        finally:
+            await module.stop_event_loop()
+
+    @pytest.mark.asyncio
+    async def test_interrupt_event_non_interrupt_event_payload_skips_dispatch(
+        self,
+    ) -> None:
+        """Negative test: a non-``InterruptEvent`` payload (here a ``str``) must NOT
+        call ``on_interrupt``; the dispatch is dropped and ``logger.warning`` is called
+        to surface the misconfiguration."""
+        config = _make_radio_config()
+        module = Rfm9xSx127xModule(config, StateBits.FSK_OOK_SLEEP)
+        module.current_state_instance.on_interrupt = unittest.mock.AsyncMock()
+        interrupt_event = ModuleEvent(
+            event_type=EventType.INTERRUPT,
+            payload="not an InterruptEvent",
+        )
+        module.event_queue.put_nowait(interrupt_event)
+        await module.start_event_loop()
+        try:
+            with unittest.mock.patch.object(
+                rfm9x_module_logger, "warning"
+            ) as mock_warning:
+                await asyncio.sleep(0.05)
+            module.current_state_instance.on_interrupt.assert_not_called()
+            mock_warning.assert_called_once()
+        finally:
+            await module.stop_event_loop()

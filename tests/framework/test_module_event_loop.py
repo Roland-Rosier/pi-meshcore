@@ -137,9 +137,10 @@ class TestEventQueueProcessing:
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
         # Fix #4: each event type routes to its dedicated lifecycle hook.
+        # INTERRUPT with no InterruptEvent payload is dropped per Plan-32 (§38.3.3).
         mock_state.on_jiffy.assert_called_once_with(module, module._blackboard)
         mock_state.on_idle.assert_called_once_with(module, module._blackboard)
-        mock_state.on_interrupt.assert_called_once_with(0, module, module._blackboard)
+        mock_state.on_interrupt.assert_not_called()
 
 
 class TestQueueSizeGetter:
@@ -436,7 +437,7 @@ class TestDispatch:
         mock_state.on_event.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_interrupt_without_payload_dispatches_gpio_zero(
+    async def test_interrupt_without_payload_skips_dispatch(
         self, module: Any, mock_state: AsyncMock
     ) -> None:
         await module.start_event_loop()
@@ -446,10 +447,9 @@ class TestDispatch:
         await asyncio.sleep(0.1)
         await module.stop_event_loop(StopMode.CANCEL_ALL)
 
-        # No InterruptEvent payload -> gpio_pin defaults to 0.
-        mock_state.on_interrupt.assert_called_once_with(
-            0, module, module._blackboard
-        )
+        # No InterruptEvent payload -> dispatch dropped per Plan-32 (§38.3.3);
+        # gpio_pin is NOT defaulted to 0, so on_interrupt is not called.
+        mock_state.on_interrupt.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_state_change_routes_to_set_current_state_not_on_event(
