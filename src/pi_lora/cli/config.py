@@ -87,8 +87,12 @@ def _format_config_json(config: RadioInstanceConfig | list[RadioInstanceConfig])
                 "max_radio_freq_hz": obj.max_radio_freq_hz,
                 "osc_freq_hz": obj.osc_freq_hz,
                 "family_name": obj.family_name,
-                "test_invalid_frequencies_hz": list(obj.test_invalid_frequencies_hz),
-                "dio_gpio_mappings": list(obj.dio_gpio_mappings),
+                # PLAN-35 FIX (Issue 4 / KNOWN_DEFECTs §5.22): Guard test_invalid_frequencies_hz
+                # and dio_gpio_mappings against None before list() conversion. Previously
+                # list(None) raised TypeError crashing JSON output. Now returns [] for None
+                # inputs, matching _format_config_text's None handling pattern.
+                "test_invalid_frequencies_hz": list(obj.test_invalid_frequencies_hz) if obj.test_invalid_frequencies_hz is not None else [],
+                "dio_gpio_mappings": list(obj.dio_gpio_mappings) if obj.dio_gpio_mappings is not None else [],
                 "antenna_type": obj.antenna_type,
                 "antenna_gain_db": obj.antenna_gain_db,
             }

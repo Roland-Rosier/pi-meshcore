@@ -32,6 +32,7 @@ import pytest
 import typer
 
 import pi_lora.cli.test as _test_cmd
+from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.framework.application import Application
 
 
@@ -51,6 +52,113 @@ async def test_test_hardware_cleanup_on_typer_exit() -> None:
         with pytest.raises(typer.Exit):
             await _test_cmd.test_hardware_impl("default")
         mock_stop.assert_called_once()
+
+
+def _both_ce_configs() -> list[RadioInstanceConfig]:
+    """Two RadioInstanceConfig for CE0 and CE1 (used to exercise start())."""
+    return [
+        RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=None,
+            dio_gpio_mappings=None,
+            antenna_type=None,
+            antenna_gain_db=None,
+        ),
+        RadioInstanceConfig(
+            module_name="LoPi4",
+            spi_device_id=0,
+            ce_number=1,
+            device_name="RFM98W",
+            min_radio_freq_hz=434000,
+            max_radio_freq_hz=500000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=None,
+            dio_gpio_mappings=None,
+            antenna_type=None,
+            antenna_gain_db=None,
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def _capture_start_call_args(
+    assembly_name: str,
+    spi: int | None,
+    ce: int | None,
+) -> Any:
+    """Capture the kwargs passed to Application.start() by test_hardware_impl.
+
+    get_assembly_config returns both CE pins; start() is an AsyncMock recording
+    args. The function then finds no modules (load_from_config not patched) and
+    raises typer.Exit(1); the captured start args are read before that.
+    """
+    mock_start = AsyncMock()
+    with (
+        patch.object(
+            Application,
+            "get_assembly_config",
+            new=AsyncMock(return_value=_both_ce_configs()),
+        ),
+        patch.object(Application, "start", new=mock_start),
+        pytest.raises(typer.Exit),
+    ):
+        await _test_cmd.test_hardware_impl(
+            assembly_name=assembly_name,
+            spi=spi,
+            ce=ce,
+            config_file=None,
+        )
+    return mock_start.call_args
+
+
+class TestStartForwardsSpiCeFilters:
+    """PLAN-35 FIX (Issue 1 / KNOWN_DEFECTs §5.30): test_hardware_impl forwards
+    the captured spi/ce CLI options to Application.start() as spi_device_id/ce_number.
+
+    Previously start() was called with only assembly_name, so --ce/--spi filters
+    never restricted which modules were initialized. Each test asserts the exact
+    kwargs start() receives for the given spi/ce input.
+    """
+
+    @pytest.mark.asyncio
+    async def test_no_filter(self) -> None:
+        """No --ce/--spi: start() called with spi_device_id=None, ce_number=None."""
+        call_args = await _capture_start_call_args("default", None, None)
+        assert call_args.kwargs == {
+            "assembly_name": "default",
+            "spi_device_id": None,
+            "ce_number": None,
+            "config_path": None,
+        }
+
+    @pytest.mark.asyncio
+    async def test_ce_0(self) -> None:
+        """--ce 0: start() called with ce_number=0."""
+        call_args = await _capture_start_call_args("default", None, 0)
+        assert call_args.kwargs["spi_device_id"] is None
+        assert call_args.kwargs["ce_number"] == 0
+
+    @pytest.mark.asyncio
+    async def test_ce_1(self) -> None:
+        """--ce 1: start() called with ce_number=1."""
+        call_args = await _capture_start_call_args("default", None, 1)
+        assert call_args.kwargs["spi_device_id"] is None
+        assert call_args.kwargs["ce_number"] == 1
+
+    @pytest.mark.asyncio
+    async def test_both_filters_absent(self) -> None:
+        """Both filters absent: start() called with spi_device_id=None, ce_number=None."""
+        call_args = await _capture_start_call_args("default", None, None)
+        assert call_args.kwargs["spi_device_id"] is None
+        assert call_args.kwargs["ce_number"] is None
 
 
 if __name__ == "__main__":

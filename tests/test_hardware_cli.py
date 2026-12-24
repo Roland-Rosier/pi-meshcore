@@ -153,7 +153,12 @@ class TestHardwareResetStateSuccess:
         assert (
             "All modules initialized successfully" in capture.getvalue()
         )
-        mock_application.start.assert_awaited_once_with(assembly_name="default")
+        mock_application.start.assert_awaited_once_with(
+            assembly_name="default",
+            spi_device_id=None,
+            ce_number=None,
+            config_path=None,
+        )
         mock_application.stop.assert_awaited_once()
 
 

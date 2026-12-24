@@ -151,7 +151,12 @@ class TestHardwareCommandAwaited:
         assert (
             "All modules initialized successfully" in capture.getvalue()
         ), capture.getvalue()
-        application.start.assert_awaited_once_with(assembly_name="default")
+        application.start.assert_awaited_once_with(
+            assembly_name="default",
+            spi_device_id=None,
+            ce_number=None,
+            config_path=None,
+        )
         application.stop.assert_awaited_once()
 
 

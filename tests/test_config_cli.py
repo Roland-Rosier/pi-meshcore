@@ -351,6 +351,101 @@ class TestEnsureLoggedRemoved:
             )
 
 
+class TestSerializeNoneGuard:
+    """PLAN-35 FIX (Issue 4 / KNOWN_DEFECTs §5.22): _format_config_json / _serialize
+    guards test_invalid_frequencies_hz and dio_gpio_mappings against None, returning
+    [] instead of crashing with TypeError (list(None)). These are sync tests calling
+    _format_config_json directly, mirroring the existing passthrough test style."""
+
+    def test_none_frequencies(self) -> None:
+        """test_invalid_frequencies_hz=None serialises to []; mappings unchanged."""
+        from pi_lora.cli.config import _format_config_json
+
+        cfg = RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=None,
+            dio_gpio_mappings=("DIO0:WPi6",),
+            antenna_type=None,
+            antenna_gain_db=None,
+        )
+        parsed = json.loads(_format_config_json(cfg))
+        assert parsed["test_invalid_frequencies_hz"] == []
+        assert parsed["dio_gpio_mappings"] == ["DIO0:WPi6"]
+
+    def test_none_mappings(self) -> None:
+        """dio_gpio_mappings=None serialises to []; frequencies unchanged."""
+        from pi_lora.cli.config import _format_config_json
+
+        cfg = RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=(434000000,),
+            dio_gpio_mappings=None,
+            antenna_type=None,
+            antenna_gain_db=None,
+        )
+        parsed = json.loads(_format_config_json(cfg))
+        assert parsed["test_invalid_frequencies_hz"] == [434000000]
+        assert parsed["dio_gpio_mappings"] == []
+
+    def test_none_both(self) -> None:
+        """Both None serialises to [] for both fields (pre-fix would raise TypeError)."""
+        from pi_lora.cli.config import _format_config_json
+
+        cfg = RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=None,
+            dio_gpio_mappings=None,
+            antenna_type=None,
+            antenna_gain_db=None,
+        )
+        parsed = json.loads(_format_config_json(cfg))
+        assert parsed["test_invalid_frequencies_hz"] == []
+        assert parsed["dio_gpio_mappings"] == []
+
+    def test_non_none_regression(self) -> None:
+        """Non-None inputs serialise to lists unchanged (regression baseline)."""
+        from pi_lora.cli.config import _format_config_json
+
+        cfg = RadioInstanceConfig(
+            module_name="lora_pi_434_868",
+            spi_device_id=0,
+            ce_number=0,
+            device_name="RFM95",
+            min_radio_freq_hz=868000000,
+            max_radio_freq_hz=915000000,
+            osc_freq_hz=32000000,
+            family_name="RFM9X",
+            test_invalid_frequencies_hz=(434000000,),
+            dio_gpio_mappings=("DIO0:GPIO25",),
+            antenna_type="parabolic",
+            antenna_gain_db=25.0,
+        )
+        parsed = json.loads(_format_config_json(cfg))
+        assert parsed["test_invalid_frequencies_hz"] == [434000000]
+        assert parsed["dio_gpio_mappings"] == ["DIO0:GPIO25"]
+
+
 if __name__ == "__main__":
     exit_code = pytest.main([__file__, "-v"])
     sys.exit(exit_code)

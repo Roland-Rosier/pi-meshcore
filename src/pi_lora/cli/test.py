@@ -74,7 +74,16 @@ async def test_hardware_impl(
         # Start application (creates modules, starts event loops, registers scheduler).
         # start() is followed by a finally that always calls application.stop(),
         # guaranteeing clean shutdown even when start() fails.
-        await application.start(assembly_name=assembly_name)
+        # PLAN-35 FIX (Issue 1 / KNOWN_DEFECTs §5.30): Forward spi_device_id/ce_number
+        # filters captured from CLI options to Application.start() so --ce/--spi filters
+        # actually restrict which modules are initialized. Defaults None = no filter =
+        # all modules (backward compatible).
+        await application.start(
+            assembly_name=assembly_name,
+            spi_device_id=spi,
+            ce_number=ce,
+            config_path=custom_path,
+        )
 
         module_manager: Any = application.module_manager
         if module_manager is None:

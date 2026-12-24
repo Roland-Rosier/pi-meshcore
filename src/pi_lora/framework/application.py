@@ -88,6 +88,7 @@ class Application:
         assembly_name: str = "default",
         spi_device_id: int | None = None,
         ce_number: int | None = None,
+        config_path: Path | None = None,
     ) -> None:
         """Initialize the application: load modules, register scheduler, start loops.
 
@@ -134,6 +135,7 @@ class Application:
                     assembly_name,
                     spi_device_id=spi_device_id,
                     ce_number=ce_number,
+                    config_path=config_path,
                 )
                 radio_configs: list[RadioInstanceConfig] = assembly_result if isinstance(assembly_result, list) else [assembly_result]
                 await self.module_manager.load_from_config(radio_configs, self.scheduler, self.spi_factory)
