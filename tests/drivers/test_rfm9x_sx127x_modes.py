@@ -25,6 +25,7 @@ Issue 2 has two parts:
 Each case targets a single documented branch and asserts the observable contract.
 """
 
+import inspect
 from unittest.mock import MagicMock
 
 import pytest
@@ -166,3 +167,31 @@ def test_opt_in_to_scheduler_skips_non_conforming_blackboard_value() -> None:
     Rfm9xSx127xMode()._opt_in_to_scheduler(module, bb, interval=0.1, idle_enabled=True)
     # No AttributeError raised; the non-conforming value is silently skipped.
     assert bb.get(_SCHEDULER_REGISTRATION_KEY) == "not-a-scheduler"
+
+
+def test_opt_out_from_scheduler_skips_non_conforming_blackboard_value() -> None:
+    """A non-conforming value under the scheduler key is skipped without AttributeError."""
+    module = _make_mock_module()
+    bb = Blackboard()
+    bb.set(_SCHEDULER_REGISTRATION_KEY, "not-a-scheduler")
+    Rfm9xSx127xMode()._opt_out_from_scheduler(module, bb)
+    # No AttributeError raised; the non-conforming value is silently skipped.
+    assert bb.get(_SCHEDULER_REGISTRATION_KEY) == "not-a-scheduler"
+
+
+def test_opt_out_from_scheduler_calls_set_timer_interval_and_set_idle_enabled() -> None:
+    """A valid SchedulerRegistration double has set_timer_interval/set_idle_enabled called."""
+    module = _make_mock_module()
+    bb = Blackboard()
+    sched = MagicMock(spec=SchedulerRegistration)
+    bb.set(_SCHEDULER_REGISTRATION_KEY, sched)
+    Rfm9xSx127xMode()._opt_out_from_scheduler(module, bb)
+    sched.set_timer_interval.assert_called_once_with(module, None)
+    sched.set_idle_enabled.assert_called_once_with(module, False)
+
+
+def test_opt_out_from_scheduler_no_uses_cast() -> None:
+    """The opt-out method uses an isinstance guard, not cast(), for runtime safety."""
+    source = inspect.getsource(Rfm9xSx127xMode)
+    assert "cast(SchedulerRegistration" not in source
+    assert "isinstance(sched, SchedulerRegistration)" in source

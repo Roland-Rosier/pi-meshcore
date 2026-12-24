@@ -19,12 +19,13 @@ whitespace-trimmed CLI aliases and returns the canonical LoRa module type, raisi
 ``typer.BadParameter`` for anything unrecognised.
 """
 
+import unittest.mock as mock
 from typing import Literal
 
 import pytest
 import typer
 
-from pi_lora.cli.check_hardware import _normalise_module_type
+from pi_lora.cli.check_hardware import _normalise_module_type, detect_modules
 
 
 def test_check_hardware_mapping_type_annotation() -> None:
@@ -49,3 +50,29 @@ def test_check_hardware_mapping_type_annotation() -> None:
 
     with pytest.raises(typer.BadParameter):
         _normalise_module_type("bogus")
+
+
+@pytest.mark.asyncio
+async def test_detect_modules_ce_pins_from_cli_options() -> None:
+    """--ce0/--ce1 options control which CE pins are scanned (Item 4 / §33.4.2).
+
+    Verify LoRaModuleDetector is constructed with ce_pins=[0] when only --ce0,
+    [1] when only --ce1, [0, 1] when both, and [] when neither. This is the
+    negative test for PLAN-33 FIX (Issue 4): the previous hardcode [0, 1] would
+    always pass [0, 1] and never honour a single --ce0 or --ce1 option.
+    """
+    cases: tuple[tuple[str | None, str | None, list[int]], ...] = (
+        ("rfm95w", "none", [0, 1]),
+        ("rfm95w", None, [0]),
+        (None, "rfm98w", [1]),
+        (None, None, []),
+    )
+    for ce0, ce1, expected_pins in cases:
+        with mock.patch(
+            "pi_lora.cli.check_hardware.LoRaModuleDetector"
+        ) as detector_cls:
+            instance = detector_cls.return_value
+            instance.detect_modules.return_value = []
+            instance.validate_config.return_value = []
+            await detect_modules(ce0=ce0, ce1=ce1, extended=False)
+            detector_cls.assert_called_once_with(ce_pins=expected_pins)

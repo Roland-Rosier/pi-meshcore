@@ -249,6 +249,59 @@ class TestDetectModulesMatchingConfig:
 
 
 # ---------------------------------------------------------------------------
+# KNOWN_DEFECTs §33.4.2 FIX (Item 4) — ce_pins must reflect --ce0/--ce1
+# ---------------------------------------------------------------------------
+
+class TestCePinMapping:
+    """KNOWN_DEFECTs §33.4.2 FIX (Item 4): the ce_pins scanned by the detector
+    must be derived from the --ce0/--ce1 CLI options, not hardcoded to [0, 1].
+
+    The constructor is patched *without* a return_value so the exact ``ce_pins``
+    kwarg passed to ``LoRaModuleDetector`` can be inspected via ``call_args``.
+    ``__enter__`` and the detection/validation return values are wired to empty
+    lists so the CLI loops iterate cleanly without raising on a bare MagicMock.
+    """
+
+    @pytest.mark.parametrize(
+        "ce0, ce1, expected",
+        [
+            ("rfm95w", None, [0]),
+            (None, "rfm98w", [1]),
+            ("rfm95w", "rfm98w", [0, 1]),
+            (None, None, []),
+        ],
+    )
+    def test_ce_pins_reflect_cli_options(
+        self,
+        ce0: str | None,
+        ce1: str | None,
+        expected: list[int],
+    ) -> None:
+        """``ce_pins`` passed to ``LoRaModuleDetector`` must match --ce0/--ce1."""
+        runner = CliRunner()
+
+        with patch(_DETECTOR_PATCH_PATH) as DetCls:
+            detector_mock = DetCls.return_value
+            detector_mock.__enter__.return_value = detector_mock
+            detector_mock.detect_modules.return_value = []
+            detector_mock.validate_config.return_value = []
+
+            cli_args: list[str] = ["detect-modules"]
+            if ce0 is not None:
+                cli_args += ["--ce0", ce0]
+            if ce1 is not None:
+                cli_args += ["--ce1", ce1]
+
+            result = runner.invoke(cli_app, cli_args)
+
+        assert DetCls.call_args.kwargs["ce_pins"] == expected
+        assert result.exit_code == 0, (
+            f"Expected exit code 0 but got {result.exit_code}. "
+            f"Output: {result.output}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Test 3 — mismatching config on CE1 (ce1=rfm95w, detected rfm98w)
 # ---------------------------------------------------------------------------
 

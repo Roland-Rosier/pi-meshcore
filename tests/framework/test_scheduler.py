@@ -18,7 +18,7 @@ import asyncio
 import threading
 import time
 import warnings
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -707,6 +707,82 @@ class TestIdlePacer:
             "Fully-backoff modules must extend the sleep to the backoff expiry, "
             f"not spin on min_interval; recorded={recorded[0]}"
         )
+
+    @pytest.mark.asyncio
+    async def test_idle_pacer_non_queuefull_exception_does_not_crash_task(
+        self,
+    ) -> None:
+        # PLAN-33 FIX (Issue 5 / KNOWN_DEFECTs §33.4.6): a non-QueueFull queue
+        # failure (e.g. RuntimeError) raised by one module's put() must NOT crash
+        # the IdlePacer. The safety net logs via logger.error, applies per-module
+        # exponential backoff, and continues serving other idle-enabled modules.
+        # Drive _idle_task with a failing module A and a succeeding module B;
+        # assert A's failure_count and _backoff_until are set and B was served.
+        class _NonQueueFullQueue:
+            async def put(self, item: object) -> None:
+                raise RuntimeError("event_queue corrupted")
+
+            async def get(self) -> object:
+                return None
+
+        module_a = MagicMock()
+        module_a.event_queue = _NonQueueFullQueue()
+        module_b = MagicMock()
+        module_b.event_queue.put = AsyncMock()
+
+        pacer = IdlePacer(min_interval=0.01)
+        pacer.set_idle_enabled(module_a, True)
+        pacer.set_idle_enabled(module_b, True)
+        pacer._running = True
+
+        recorded: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            recorded.append(seconds)
+            if len(recorded) >= 3:
+                pacer._running = False
+
+        with patch("pi_lora.framework.scheduler.logger") as mock_logger, patch(
+            "asyncio.sleep", side_effect=fake_sleep
+        ):
+            await pacer._idle_task()
+
+        # The safety net logged the non-QueueFull failure via logger.error.
+        assert mock_logger.error.called
+        # Module A's failure engaged per-module exponential backoff (count=1).
+        assert pacer._failure_count.get(module_a) == 1
+        assert pacer._backoff_until.get(module_a) is not None
+        # The loop continued serving module B despite module A's failure.
+        assert module_b.event_queue.put.called
+        # A served (recovered) module resets its own failure count to 0.
+        assert pacer._failure_count.get(module_b) == 0
+
+    @pytest.mark.asyncio
+    async def test_idle_pacer_cancelled_error_is_raised_not_swallowed(
+        self,
+    ) -> None:
+        # PLAN-33 FIX (Issue 5 / KNOWN_DEFECTs §33.4.6): stop() cancels the idle
+        # task, so a CancelledError can occur inside _idle_task. The handler
+        # re-raises CancelledError (before except Exception) so cancellation is
+        # NOT swallowed on any supported version (Exception subclass on 3.11/3.12,
+        # BaseException on 3.13+). Driving _idle_task with a module whose put
+        # raises CancelledError must surface the CancelledError to the caller.
+        class _CancelledQueue:
+            async def put(self, item: object) -> None:
+                raise asyncio.CancelledError()
+
+            async def get(self) -> object:
+                return None
+
+        module = MagicMock()
+        module.event_queue = _CancelledQueue()
+
+        pacer = IdlePacer(min_interval=0.01)
+        pacer.set_idle_enabled(module, True)
+        pacer._running = True
+
+        with pytest.raises(asyncio.CancelledError):
+            await pacer._idle_task()
 
 
 class TestInterruptBridge:

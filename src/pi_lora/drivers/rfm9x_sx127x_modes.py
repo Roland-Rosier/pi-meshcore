@@ -27,7 +27,7 @@ Bit layout of RegOpMode:
 
 import logging
 from enum import Enum, IntFlag
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 # PLAN-15 FIX (Issue B): centralized blackboard keys in blackboard_keys.py for DRY compliance.
 # These three constants are now imported (not redefined) from blackboard_keys.py to
@@ -586,9 +586,12 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
             module: The module instance.
             blackboard: The module's blackboard.
         """
-        # PLAN-8 FIX (Issue §14.12): Centralize scheduler opt-out via blackboard key.
-        sched = cast(SchedulerRegistration, blackboard.get(_SCHEDULER_REGISTRATION_KEY))
-        if sched is not None:
+        # PLAN-33 FIX (Issue 1 / KNOWN_DEFECTs §38.4.5 / code_review-14.3 finding 4):
+        # cast() is a compile-time mypy hint only — it performs no runtime check.
+        # SchedulerRegistration is @runtime_checkable, so isinstance() guards against
+        # non-conforming blackboard values that would raise AttributeError at runtime.
+        sched = blackboard.get(_SCHEDULER_REGISTRATION_KEY)
+        if sched is not None and isinstance(sched, SchedulerRegistration):
             sched.set_timer_interval(module, None)
             sched.set_idle_enabled(module, False)
 

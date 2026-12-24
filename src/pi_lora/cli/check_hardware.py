@@ -106,7 +106,15 @@ async def detect_modules(
     # closing happens only after detection completes. Cross-reference: Plan-25, Plan-26,
     # Plan-27, Plan-35, Plan-36. Anti-regression: SPI devices must be deterministically
     # closed — do not rely on __del__ alone.
-    with LoRaModuleDetector(ce_pins=[0, 1]) as detector:
+    # KNOWN_DEFECTs §33.4.2 FIX (Item 4): build ce_pins from --ce0/--ce1 options
+    # instead of hardcoding [0, 1]. Both → [0, 1]; only --ce0 → [0]; only --ce1 → [1];
+    # neither → [] (LoRaModuleDetector([]) constructs zero modules — safe).
+    ce_pins: list[int] = []
+    if ce0 is not None:
+        ce_pins.append(0)
+    if ce1 is not None:
+        ce_pins.append(1)
+    with LoRaModuleDetector(ce_pins=ce_pins) as detector:
         results = detector.detect_modules(extended=extended)
 
         typer.echo("\nHardware Detection Results:")

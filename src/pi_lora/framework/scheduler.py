@@ -370,6 +370,29 @@ class IdlePacer:
                         module,
                         delay,
                     )
+                except asyncio.CancelledError:
+                    # PLAN-33 FIX (Issue 5 / KNOWN_DEFECTs §33.4.6): preserve cancellation.
+                    # CancelledError is an Exception subclass on 3.11/3.12 (only BaseException
+                    # on 3.13+); re-raising before except Exception keeps stop()'s cancellation
+                    # terminating the task on every supported version.
+                    raise
+                except Exception as exc:
+                    # PLAN-33 FIX (Issue 5 / KNOWN_DEFECTs §33.4.6): safety net. A single
+                    # module's non-QueueFull queue failure (e.g. RuntimeError/AttributeError)
+                    # must NOT crash the IdlePacer and stop IDLE delivery for all idle-enabled
+                    # modules. Log, apply per-module exponential backoff (mirrors
+                    # TimerScheduler's min(2 ** count, 60)), and continue the loop.
+                    # Specific-before-general ordering: asyncio.QueueFull first (specific),
+                    # asyncio.CancelledError re-raised, then Exception (general).
+                    count = self._failure_count.get(module, 0) + 1
+                    self._failure_count[module] = count
+                    delay = min(2 ** count, 60.0)
+                    self._backoff_until[module] = now + delay
+                    logger.error(
+                        "IdlePacer: failed to put IDLE event for module %s: %s",
+                        module,
+                        exc,
+                    )
             # PLAN-14 NOTE (KNOWN_DEFECTs §3.11): Timer drift is a known limitation.
             # The idle task sleeps min_interval then iterates all modules sequentially.
             # With many modules or slow queue.put(), actual interval exceeds min_interval
