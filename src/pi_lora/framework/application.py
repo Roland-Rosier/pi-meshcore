@@ -83,7 +83,12 @@ class Application:
         # different config_path values.
         self._config_lock: asyncio.Lock = asyncio.Lock()
 
-    async def start(self, assembly_name: str = "default") -> None:
+    async def start(
+        self,
+        assembly_name: str = "default",
+        spi_device_id: int | None = None,
+        ce_number: int | None = None,
+    ) -> None:
         """Initialize the application: load modules, register scheduler, start loops.
 
         NR-6 FIX: the lifecycle lock is held across the ENTIRE start + cleanup
@@ -124,7 +129,12 @@ class Application:
             self.module_manager.modules_by_id.clear()
             self._started_modules = []
             try:
-                assembly_result = await self.get_assembly_config(assembly_name)
+                # PLAN-34 FIX (Issue 5 / KNOWN_DEFECTs new entry): Application.start() forwards spi_device_id/ce_number filters to get_assembly_config() so --ce/--spi positively select modules to activate; previously all modules were initialized regardless of filter. Additive params with None default preserve existing callers. No filters = all modules initialized (equivalent to selecting all CE pins).
+                assembly_result = await self.get_assembly_config(
+                    assembly_name,
+                    spi_device_id=spi_device_id,
+                    ce_number=ce_number,
+                )
                 radio_configs: list[RadioInstanceConfig] = assembly_result if isinstance(assembly_result, list) else [assembly_result]
                 await self.module_manager.load_from_config(radio_configs, self.scheduler, self.spi_factory)
                 self.command_bus.set_module_resolver(self._resolve_module_for_command)

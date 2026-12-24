@@ -1486,6 +1486,171 @@ class TestApplicationRestart:
         assert app._scheduler_started is False
 
 
+class _FilterControllableModule:
+    """Controllable module with per-method call counters for the filter test.
+
+    ``init_spi_bus()`` and ``start_event_loop()`` increment counters so the
+    filter test can assert exactly which modules were initialized by start().
+    Mirrors the Rfm9xSx127xModule interface used by Application.start().
+    """
+
+    def __init__(self, ce_number: int = 0, spi_device_id: int = 0) -> None:
+        self.ce_number: int = ce_number
+        self.spi_device_id: int = spi_device_id
+        self.spi_bus: Any = object()
+        self.init_spi_bus_calls: int = 0
+        self.start_event_loop_calls: int = 0
+        self.stop_event_loop_calls: int = 0
+        self.close_spi_calls: int = 0
+
+    async def init_spi_bus(self) -> None:
+        self.init_spi_bus_calls += 1
+
+    async def start_event_loop(self) -> None:
+        self.start_event_loop_calls += 1
+
+    async def stop_event_loop(self, mode: Any) -> None:
+        self.stop_event_loop_calls += 1
+
+    async def close_spi(self) -> None:
+        self.close_spi_calls += 1
+
+    def get_spi_device_id(self) -> int:
+        return self.spi_device_id
+
+    def get_ce_number(self) -> int:
+        return self.ce_number
+
+
+class TestStartCeSpiFiltering:
+    """PLAN-34 FIX (Item 5 / KNOWN_DEFECTs): Application.start() forwards
+    spi_device_id/ce_number to get_assembly_config() so --ce/--spi positively
+    select modules to activate. With filters only matching modules initialize;
+    without filters all modules initialize (equivalent to selecting all CE pins).
+
+    The patched get_assembly_config mirrors production get_assembly_config()
+    semantics exactly: both filters given returns only the matching single
+    config, neither given returns all configs. If start() did NOT forward the
+    filters, get_assembly_config() would always be called with None filters and
+    the filter-case assertion (only CE0 initialized) would fail — this is the
+    anti-regression check.
+    """
+
+    def _make_filtering_assembly(self) -> list[RadioInstanceConfig]:
+        """Two modules in the same assembly: CE0 (RFM95W) and CE1 (RFM98W), both
+        SPI device 0, so a ce_number filter (and spi_device_id filter) actually
+        distinguishes them — the filter must return only the matching module."""
+        return [
+            RadioInstanceConfig(
+                module_name="LoPi4",
+                spi_device_id=0,
+                ce_number=0,
+                device_name="RFM95W",
+                min_radio_freq_hz=800000,
+                max_radio_freq_hz=900000,
+                osc_freq_hz=32_000_000,
+                family_name="RFM9X",
+                test_invalid_frequencies_hz=(999999,),
+                dio_gpio_mappings=("DIO0:WPi6",),
+                antenna_type=None,
+                antenna_gain_db=None,
+            ),
+            RadioInstanceConfig(
+                module_name="LoPi4",
+                spi_device_id=0,
+                ce_number=1,
+                device_name="RFM98W",
+                min_radio_freq_hz=434000,
+                max_radio_freq_hz=500000,
+                osc_freq_hz=32_000_000,
+                family_name="RFM9X",
+                test_invalid_frequencies_hz=(999999,),
+                dio_gpio_mappings=("DIO5:WPi26",),
+                antenna_type=None,
+                antenna_gain_db=None,
+            ),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_start_forwards_spi_ce_filters(self) -> None:
+        radio_configs_pool: list[RadioInstanceConfig] = (
+            self._make_filtering_assembly()
+        )
+
+        async def _filtering_assembly(
+            assembly_name: str,
+            spi_device_id: Any = None,
+            ce_number: Any = None,
+            config_path: Any = None,
+        ) -> list[Any]:
+            # Mirrors production get_assembly_config(): both filters present ->
+            # only the single config matching both; either None -> all configs.
+            if spi_device_id is not None and ce_number is not None:
+                return [
+                    cfg
+                    for cfg in radio_configs_pool
+                    if cfg.spi_device_id == spi_device_id
+                    and cfg.ce_number == ce_number
+                ]
+            return list(radio_configs_pool)
+
+        def _make_build(app_local: Application) -> Any:
+            async def _build_modules(
+                radio_configs: list[Any],
+                scheduler: Any,
+                spi_factory: Any | None = None,
+            ) -> None:
+                for cfg in radio_configs:
+                    module = _FilterControllableModule(
+                        ce_number=cfg.ce_number,
+                        spi_device_id=cfg.spi_device_id,
+                    )
+                    scheduler.register_module(
+                        module, timer_interval=None, idle_enabled=False
+                    )
+                    app_local.module_manager.modules.append(module)
+                    app_local.module_manager.modules_by_id[
+                        (module.spi_device_id, module.ce_number)
+                    ] = module
+
+            return _build_modules
+
+        # --- Filter case: spi_device_id=0, ce_number=0 selects only CE0 ---
+        app = Application(spi_factory=MockSpiBusFactory())
+        app.get_assembly_config = _filtering_assembly  # type: ignore[assignment]
+        app.module_manager.load_from_config = _make_build(app)  # type: ignore[assignment]
+
+        await app.start("default", spi_device_id=0, ce_number=0)
+        started = app._started_modules
+        assert len(started) == 1, "filter must select exactly one module"
+        assert started[0].ce_number == 0
+        assert started[0].spi_device_id == 0
+        # The selected module was fully initialized (init_spi_bus + start_event_loop).
+        assert started[0].init_spi_bus_calls == 1
+        assert started[0].start_event_loop_calls == 1
+        # The non-matching module (CE1) was NOT loaded/initialized.
+        assert not any(m.ce_number == 1 for m in app.module_manager.get_all_modules())
+        await app.stop()
+        assert app._started is False
+        assert app._started_modules == []
+
+        # --- No-filter case: start() initializes ALL modules (== --ce 0 --ce 1) ---
+        app2 = Application(spi_factory=MockSpiBusFactory())
+        app2.get_assembly_config = _filtering_assembly  # type: ignore[assignment]
+        app2.module_manager.load_from_config = _make_build(app2)  # type: ignore[assignment]
+
+        await app2.start("default")
+        started_all = app2._started_modules
+        assert len(started_all) == 2, "no filter must initialize every module"
+        ces = sorted(m.ce_number for m in started_all)
+        assert ces == [0, 1]
+        assert all(m.start_event_loop_calls == 1 for m in started_all)
+        assert all(m.init_spi_bus_calls == 1 for m in started_all)
+        await app2.stop()
+        assert app2._started is False
+        assert app2._started_modules == []
+
+
 if __name__ == "__main__":
     import sys
     exit_code = pytest.main([__file__, "-v"])

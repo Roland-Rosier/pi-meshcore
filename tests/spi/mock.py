@@ -189,20 +189,20 @@ class MockSpiBusFactory:
     ) -> SpiBus:
         """Return a new *unopened* mock SPI bus for *bus* and *device*.
 
-        FIX (BUG-5, Plan-11 Phase 5): this factory aligns with
-        :class:`RealSpiBusFactory`, which returns an unopened bus. ``create()``
-        must NOT open the bus so both implementations honor the same
-        ``SpiBusFactory`` Liskov contract — callers own the open/close lifecycle
-        and must call :meth:`MockSpiBus.open` explicitly after :meth:`create`.
+        Mirrors :class:`RealSpiBusFactory`, which returns an *unopened* bus.
+        This factory honors the ``SpiBusFactory`` Liskov contract: it returns
+        an unopened bus and never calls :meth:`MockSpiBus.open` internally.
+        The caller owns the open/close lifecycle — call :meth:`MockSpiBus.open`
+        explicitly after :meth:`create`, and :meth:`MockSpiBus.close` when done.
 
-        FIX 11 (Issue 24.11, Plan-25): bus/device are passed into the
-        ``MockSpiBus`` constructor so they are fixed at construction, and
-        ``open()`` takes no args to satisfy the ``SpiBus`` protocol.
+        bus/device are passed into the ``MockSpiBus`` constructor so they are
+        fixed at construction, and ``open()`` takes no args to satisfy the
+        ``SpiBus`` protocol.
 
-        FIX 7 (Plan-38): ``xfer_timeout`` and ``factory_owned`` are added as
-        keyword-only params to satisfy the ``SpiBusFactory`` protocol Liskov
-        contract — callers passing these keywords to the mock must not fail.
-        They are accepted but ignored since the mock needs neither.
+        ``xfer_timeout`` and ``factory_owned`` are added as keyword-only params
+        to satisfy the ``SpiBusFactory`` protocol Liskov contract — callers
+        passing these keywords to the mock must not fail. They are accepted but
+        ignored since the mock needs neither.
         """
         mock_bus = MockSpiBus(
             bus_number=bus,

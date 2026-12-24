@@ -52,7 +52,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: POSIX :: Linux",
-    "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -65,7 +64,7 @@ classifiers = [
 # -----------------------------------------------------------------------------
 dependencies = [
     # Core hardware drivers — required for RPi + LoRa Hat operation
-    "spidev>=3.8",
+    "spidev>=3.8,<4.0",
     "gpiod>=2.4",
     # CLI framework (Typer, with Click/Rich/Shellingame extras)
     # PLAN-16 M-5 / PLAN-35: Exact pins for BOTH typer and async-typer are REQUIRED.
