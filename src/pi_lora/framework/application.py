@@ -763,12 +763,28 @@ class Application:
                 ce_number if ce_number is not None else -1,
             )
 
-        if spi_device_id is not None and ce_number is not None:
-            for cfg in configs:
-                if cfg.spi_device_id == spi_device_id and cfg.ce_number == ce_number:
-                    return cfg
-            raise DeviceAttachmentNotFoundError(
-                module_name, spi_device_id, ce_number
-            )
+        # PLAN-36 FIX (Issue A / KNOWN_DEFECTs new entry): get_assembly_config() now
+        # applies per-SPI/CE filtering when ONLY ONE filter is provided (previously
+        # required BOTH, so a single filter like --ce 0 returned all modules). Returns
+        # single RadioInstanceConfig when both filters match; list when partially
+        # filtered; all configs when neither set. Preserves existing return-type
+        # contract (RadioInstanceConfig | list[RadioInstanceConfig]) so all callers
+        # (cli/test.py:67, cli/config.py:184, application.py:140) need no changes.
+        if spi_device_id is not None or ce_number is not None:
+            filtered: list[RadioInstanceConfig] = [
+                cfg
+                for cfg in configs
+                if (spi_device_id is None or cfg.spi_device_id == spi_device_id)
+                and (ce_number is None or cfg.ce_number == ce_number)
+            ]
+            if not filtered:
+                raise DeviceAttachmentNotFoundError(
+                    module_name,
+                    spi_device_id if spi_device_id is not None else -1,
+                    ce_number if ce_number is not None else -1,
+                )
+            return filtered[0] if (
+                spi_device_id is not None and ce_number is not None
+            ) else filtered
 
         return configs

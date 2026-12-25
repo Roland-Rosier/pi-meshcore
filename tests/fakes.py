@@ -364,10 +364,18 @@ class FakeSpiDev:
         :param lsb: Least significant byte
         :return: Frequency in kHz
         """
+        # PLAN-36 FIX (Issue D / KNOWN_DEFECTs §5.17, §5.18): Return frequency in kHz
+        # as documented. Previously the return multiplied kHz by 1000, returning Hz
+        # when the docstring says kHz (1,000,000x too large for kHz). freq_khz is
+        # ALREADY in kHz (SX127x 19-bit FRF formula yields Hz-range / 1000); return
+        # int(freq_khz) directly with no further division — dividing again would give
+        # values 1000x too small (0-32 for valid register inputs).
+        # _verify_frequency_registers() now passes correct kHz to
+        # is_frequency_supported(kHz).
         freq_register_value: int = (msb << 16) | (mid << 8) | lsb
-        freq_hz_times_100000000: int = freq_register_value * 6103515625
-        freq_hz: float = freq_hz_times_100000000 / 100000000000
-        return int(freq_hz * 1000)
+        freq_khz_times_100000000: int = freq_register_value * 6103515625
+        freq_khz: float = freq_khz_times_100000000 / 100000000000
+        return int(freq_khz)
 
     def is_frequency_supported(self, frequency_khz: int) -> bool:
         """Check if a frequency is supported by the simulated module.

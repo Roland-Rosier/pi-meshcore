@@ -15,6 +15,8 @@
 """Unit tests for FakeSpiDev class."""
 
 
+import inspect
+
 import pytest
 
 from tests.fakes import FakeSpiDev
@@ -189,6 +191,56 @@ class TestFakeSpiDevFrequency:
         fake = FakeSpiDev(module_type="none")
         assert fake.is_frequency_supported(433000) is False
         assert fake.is_frequency_supported(868000) is False
+
+    def test_calculate_frequency_from_registers_zero_registers(self) -> None:
+        """Test that zero registers decode to 0 kHz (Issue D / PLAN-36)."""
+        fake = FakeSpiDev()
+        assert fake.calculate_frequency_from_registers(0x00, 0x00, 0x00) == 0
+
+    def test_calculate_frequency_from_registers_returns_khz(self) -> None:
+        """Test frequency is returned in kHz, not Hz (Issue D / PLAN-36 §5.17, §5.18).
+
+        The SX127x 19-bit FRF formula freq_register_value * 0.06103515625 yields
+        kHz directly. The method must return int(freq_khz) with no further *1000
+        scaling, matching the documented 'Frequency in kHz' contract.
+        """
+        fake = FakeSpiDev()
+        for msb, mid, lsb in [(0x00, 0x00, 0x00), (0x12, 0x34, 0x56), (0x66, 0x85, 0xFC)]:
+            freq_register_value: int = (msb << 16) | (mid << 8) | lsb
+            expected_khz: int = int(freq_register_value * 6103515625 / 100000000000)
+            assert fake.calculate_frequency_from_registers(msb, mid, lsb) == expected_khz
+        # 410 kHz write: freq_register_value=6718972 decodes to ~410093 kHz.
+        assert fake.calculate_frequency_from_registers(0x66, 0x85, 0xFC) == 410093
+
+    def test_calculate_frequency_from_registers_regression_no_hz_scaling(self) -> None:
+        """Regression: the old int(freq_hz * 1000) Hz-scaling must be gone (Issue D)."""
+        source: str = inspect.getsource(FakeSpiDev.calculate_frequency_from_registers)
+        assert "int(freq_hz * 1000)" not in source
+        assert "* 1000" not in source
+
+    def test_verify_frequency_registers_uses_khz(self) -> None:
+        """Test _verify_frequency_registers passes kHz to is_frequency_supported.
+
+        Proves the kHz path is correct: an RFM95W register value decoding to
+        ~868 MHz (868000 kHz) passes the high band (_HIGH_FREQ_MIN=862000), while
+        a value decoding well below 862000 kHz fails. The old *1000 scaling would
+        have produced Hz values far above _LOW_FREQ_MAX, breaking verification.
+        """
+        fake = FakeSpiDev(module_type="rfm95w")
+        high_reg: int = 14221430
+        high_msb: int = (high_reg >> 16) & 0xFF
+        high_mid: int = (high_reg >> 8) & 0xFF
+        high_lsb: int = high_reg & 0xFF
+        high_khz: int = fake.calculate_frequency_from_registers(high_msb, high_mid, high_lsb)
+        assert high_khz >= 862000
+        assert fake._verify_frequency_registers(high_msb, high_mid, high_lsb) is True
+        low_reg: int = 10000000
+        low_msb: int = (low_reg >> 16) & 0xFF
+        low_mid: int = (low_reg >> 8) & 0xFF
+        low_lsb: int = low_reg & 0xFF
+        low_khz: int = fake.calculate_frequency_from_registers(low_msb, low_mid, low_lsb)
+        assert low_khz < 862000
+        assert fake._verify_frequency_registers(low_msb, low_mid, low_lsb) is False
 
 
 class TestFakeSpiDevLFMode:

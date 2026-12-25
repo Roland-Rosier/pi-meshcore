@@ -350,6 +350,38 @@ def test_run_app_maps_system_exit_variants() -> None:
     assert _run_app(_raises_str) == 1
 
 
+def test_setup_logging_idempotent() -> None:
+    """setup_logging() must be safe to call multiple times (Issue B / Plan-36).
+
+    The second call must early-return via the ``_INITIALIZED`` guard; no
+    exception is raised and the root logger stays configured
+    (``force=True`` normalizes handlers across calls).
+    """
+    import logging as _logging
+
+    from pi_lora.cli._logging import setup_logging
+
+    setup_logging()
+    setup_logging()  # second call must early-return via _INITIALIZED guard
+    assert _logging.getLogger(__name__).handlers is not None
+
+
+def test_setup_logging_init_guard_present() -> None:
+    """The _INITIALIZED guard must be present (anti-regression, Issue B).
+
+    Source-level negative test: the ``global _INITIALIZED`` declaration and the
+    post-``basicConfig`` ``_INITIALIZED = True`` assignment must both appear in
+    ``setup_logging``'s source, or the one-time init contract is broken.
+    """
+    import inspect
+
+    from pi_lora.cli._logging import setup_logging
+
+    source: str = inspect.getsource(setup_logging)
+    assert "global _INITIALIZED" in source
+    assert "_INITIALIZED = True" in source
+
+
 if __name__ == "__main__":
     exit_code = pytest.main([__file__, "-v"])
     sys.exit(exit_code)

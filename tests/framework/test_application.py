@@ -17,6 +17,7 @@
 import asyncio
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from tests.spi.mock import MockSpiBusFactory
@@ -24,6 +25,7 @@ from tests.spi.mock import MockSpiBusFactory
 from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.framework.application import Application
 from pi_lora.framework.events import EventType
+from pi_lora.framework.exceptions import DeviceAttachmentNotFoundError
 
 
 def _make_test_radio_configs() -> list[RadioInstanceConfig]:
@@ -44,6 +46,80 @@ def _make_test_radio_configs() -> list[RadioInstanceConfig]:
             antenna_gain_db=None,
         ),
     ]
+
+
+class _FakeDevice:
+    """Minimal attachment with the two accessors ``get_assembly_config`` reads."""
+
+    def __init__(self, spi_device_id: int, ce_number: int) -> None:
+        self.spi_device_id: int = spi_device_id
+        self.ce_number: int = ce_number
+
+
+class _FakeModule:
+    """Minimal module exposing the ``devices`` iterable iterated by the config loader."""
+
+    def __init__(self, devices: list[_FakeDevice]) -> None:
+        self.devices: list[_FakeDevice] = devices
+
+
+class _FakeAssembly:
+    """Minimal assembly exposing the ``module_name`` referenced by the loader."""
+
+    def __init__(self, module_name: str) -> None:
+        self.module_name: str = module_name
+
+
+class _FakeConfig:
+    """Duck-typed config for the per-filter tests: one assembly, one module, three
+    attachments spanning CE0/CE1 and SPI0/SPI1 so partial filters return subsets."""
+
+    def __init__(self) -> None:
+        self.assemblies: dict[str, _FakeAssembly] = {
+            "default": _FakeAssembly("LoPi4"),
+        }
+        self.modules: dict[str, _FakeModule] = {
+            "LoPi4": _FakeModule(
+                [
+                    _FakeDevice(0, 0),
+                    _FakeDevice(1, 0),
+                    _FakeDevice(0, 1),
+                ]
+            ),
+        }
+
+
+async def _fake_load_config(
+    config_path: Any = None,
+) -> _FakeConfig:
+    """Replacement for ``Application._load_config`` returning the deterministic fake
+    config so the per-filter branch is exercised without real config loading."""
+    return _FakeConfig()
+
+
+async def _fake_create_radio_instance(
+    assembly_name: Any,
+    spi_device_id: Any,
+    ce_number: Any,
+    config: Any,
+) -> RadioInstanceConfig:
+    """Replacement for ``create_radio_instance`` returning a real
+    ``RadioInstanceConfig`` carrying the attachment's SPI/CE so the filter branch
+    has concrete values to assert against."""
+    return RadioInstanceConfig(
+        module_name="LoPi4",
+        spi_device_id=spi_device_id,
+        ce_number=ce_number,
+        device_name="RFM95W",
+        min_radio_freq_hz=800000,
+        max_radio_freq_hz=900000,
+        osc_freq_hz=32_000_000,
+        family_name="RFM9X",
+        test_invalid_frequencies_hz=(999999,),
+        dio_gpio_mappings=("DIO0:WPi6",),
+        antenna_type=None,
+        antenna_gain_db=None,
+    )
 
 
 @dataclass(frozen=True)
@@ -806,6 +882,83 @@ class TestGetAssemblyConfig:
 
         result = await application.get_assembly_config("default")
         assert result is not None
+
+    @pytest.mark.asyncio
+    async def test_get_assembly_config_ce_filter_returns_subset(self) -> None:
+        """PLAN-36 FIX (Issue A): a single ce_number filter must return the subset of
+        configs matching that CE, not all configs (the pre-fix required BOTH filters)."""
+
+        application = Application()
+        application._load_config = _fake_load_config  # type: ignore[assignment]
+        application._config = None
+        application._config_path = None
+
+        with patch(
+            "pi_lora.framework.application.create_radio_instance",
+            _fake_create_radio_instance,
+        ):
+            result = await application.get_assembly_config("default", ce_number=0)
+
+        assert isinstance(result, list)
+        assert len(result) == 2
+        for cfg in result:
+            assert cfg.ce_number == 0
+
+    @pytest.mark.asyncio
+    async def test_get_assembly_config_ce_filter_no_match_raises(self) -> None:
+        """PLAN-36 FIX (Issue A): a single ce_number filter with no match must raise
+        DeviceAttachmentNotFoundError, not return an empty list."""
+        application = Application()
+        application._load_config = _fake_load_config  # type: ignore[assignment]
+        application._config = None
+        application._config_path = None
+
+        with patch(
+            "pi_lora.framework.application.create_radio_instance",
+            _fake_create_radio_instance,
+        ), pytest.raises(DeviceAttachmentNotFoundError):
+            await application.get_assembly_config("default", ce_number=99)
+
+    @pytest.mark.asyncio
+    async def test_get_assembly_config_spi_filter_returns_subset(self) -> None:
+        """PLAN-36 FIX (Issue A): a single spi_device_id filter must return the subset
+        of configs matching that SPI, not all configs."""
+        application = Application()
+        application._load_config = _fake_load_config  # type: ignore[assignment]
+        application._config = None
+        application._config_path = None
+
+        with patch(
+            "pi_lora.framework.application.create_radio_instance",
+            _fake_create_radio_instance,
+        ):
+            result = await application.get_assembly_config("default", spi_device_id=0)
+
+        assert isinstance(result, list)
+        assert len(result) == 2
+        for cfg in result:
+            assert cfg.spi_device_id == 0
+
+    @pytest.mark.asyncio
+    async def test_get_assembly_config_both_filters_returns_single(self) -> None:
+        """PLAN-36 FIX (Issue A): BOTH filters must still return a single
+        RadioInstanceConfig (not a list) matching both SPI and CE."""
+        application = Application()
+        application._load_config = _fake_load_config  # type: ignore[assignment]
+        application._config = None
+        application._config_path = None
+
+        with patch(
+            "pi_lora.framework.application.create_radio_instance",
+            _fake_create_radio_instance,
+        ):
+            result = await application.get_assembly_config(
+                "default", spi_device_id=0, ce_number=0
+            )
+
+        assert not isinstance(result, list)
+        assert result.spi_device_id == 0
+        assert result.ce_number == 0
 
 
 class TestConfigLoading:

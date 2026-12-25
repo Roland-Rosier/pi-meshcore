@@ -29,11 +29,20 @@ _LOG_LEVELs: frozenset[str] = frozenset(
     {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 )
 _DEFAULT_LOG_LEVEL: str = "WARNING"
+_INITIALIZED: bool = False
+_LAST_LOG_LEVEL: str = ""
 
 
 def setup_logging() -> None:
-    """Configure root logger using ``PI_LORA_LOG_LEVEL`` environment variable. Idempotent."""
+    """Configure root logger using ``PI_LORA_LOG_LEVEL`` environment variable. Idempotent per level."""
+    # PLAN-36 FIX (Issue B / KNOWN_DEFECTs §4.14, §8.3): Idempotent one-time init.
+    # The guard is level-aware: it only early-returns when the already-applied
+    # level matches the requested level, so a changed PI_LORA_LOG_LEVEL still
+    # reconfigures the root logger. Invalid levels emit the diagnostic warning
+    # before the guard, preserving the per-call validation contract.
+    global _INITIALIZED, _LAST_LOG_LEVEL
     log_level = os.environ.get("PI_LORA_LOG_LEVEL", _DEFAULT_LOG_LEVEL).upper()
+    effective_log_level: str
     if log_level not in _LOG_LEVELs:
         import sys
 
@@ -42,9 +51,16 @@ def setup_logging() -> None:
               f"{', '.join(sorted(_LOG_LEVELs))}. Defaulting to "
             f"{_DEFAULT_LOG_LEVEL}.\n"
         )
-        log_level = _DEFAULT_LOG_LEVEL
+        effective_log_level = _DEFAULT_LOG_LEVEL
+    else:
+        effective_log_level = log_level
+    if _INITIALIZED and effective_log_level == _LAST_LOG_LEVEL:
+        return
+    # Intentional: force=True ensures consistent log format across all CLI entry points
     logging.basicConfig(
-        level=getattr(logging, log_level),
+        level=getattr(logging, effective_log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         force=True,
     )
+    _LAST_LOG_LEVEL = effective_log_level
+    _INITIALIZED = True
