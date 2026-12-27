@@ -533,16 +533,59 @@ class Rfm9xSx127xMode(metaclass=_ConstantsMeta):
     async def on_jiffy(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
+        """Placeholder lifecycle hook for TIMER events.
+
+        This hook is intentionally overridden by operational state subclasses,
+        which currently implement it as a no-op / NotImplementedError placeholder.
+        Reserved for future state-specific behavior (e.g. frequency verification
+        per the TODO in modes.py). The larger DRY refactor (a shared
+        OperationalStateBase parametrized by INTERVAL / IDLE_ENABLED) is deferred
+        to a future plan when state-specific logic is actually needed.
+
+        Dispatched by Rfm9xSx127xModule._event_loop() based on EventType.TIMER; a
+        raised NotImplementedError is caught by the loop's except Exception handler
+        and logged. Cross-reference: docs/patterns/module_event_queue.md,
+        KNOWN_DEFECTs.md §40.3 Finding 7 / §46.1 code_review-12.1 finding 7.
+        """
         raise NotImplementedError(f"{type(self).__name__}.on_jiffy not implemented")
 
     async def on_idle(
         self, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
+        """Placeholder lifecycle hook for IDLE events.
+
+        This hook is intentionally overridden by operational state subclasses,
+        which currently implement it as a no-op / NotImplementedError placeholder.
+        Reserved for future state-specific behavior (e.g. background housekeeping
+        per the TODO in modes.py). The larger DRY refactor (a shared
+        OperationalStateBase parametrized by INTERVAL / IDLE_ENABLED) is deferred
+        to a future plan when state-specific logic is actually needed.
+
+        Dispatched by Rfm9xSx127xModule._event_loop() based on EventType.IDLE; a
+        raised NotImplementedError is caught by the loop's except Exception handler
+        and logged. Cross-reference: docs/patterns/module_event_queue.md,
+        KNOWN_DEFECTs.md §40.3 Finding 7 / §46.1 code_review-12.1 finding 7.
+        """
         raise NotImplementedError(f"{type(self).__name__}.on_idle not implemented")
 
     async def on_interrupt(
         self, gpio_pin: int, module: "Rfm9xSx127xModule", blackboard: "Blackboard"
     ) -> None:
+        """Placeholder lifecycle hook for INTERRUPT events.
+
+        This hook is intentionally overridden by operational state subclasses,
+        which currently implement it as a no-op / NotImplementedError placeholder.
+        Reserved for future state-specific behavior (e.g. DIO pin dispatch
+        per the TODO in modes.py). The larger DRY refactor (a shared
+        OperationalStateBase parametrized by INTERVAL / IDLE_ENABLED) is deferred
+        to a future plan when state-specific logic is actually needed.
+
+        Takes the triggered DIO `gpio_pin` (this hook takes a gpio_pin param) and is
+        dispatched by Rfm9xSx127xModule._event_loop() based on EventType.INTERRUPT;
+        a raised NotImplementedError is caught by the loop's except Exception handler
+        and logged. Cross-reference: docs/patterns/module_event_queue.md,
+        KNOWN_DEFECTs.md §40.3 Finding 7 / §46.1 code_review-12.1 finding 7.
+        """
         raise NotImplementedError(f"{type(self).__name__}.on_interrupt not implemented")
 
     def _opt_in_to_scheduler(

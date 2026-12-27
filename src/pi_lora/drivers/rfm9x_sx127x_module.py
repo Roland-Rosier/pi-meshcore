@@ -249,7 +249,16 @@ class Rfm9xSx127xModule:
         try:
             self.spi_bus.open()
         except SpiBusError as exc:
-            if os.environ.get("PI_LORA_ALLOW_NO_HARDWARE", "false").lower() == "true":
+            # PLAN-37 FIX (Fix 1 / KNOWN_DEFECTs §40.3 Finding 9): off-device test
+            # suppression accepted only exact "true". Widened to the common env-var
+            # boolean conventions {"true", "1", "yes", "on"} (all already .lower()-
+            # normalized) so those truthy values suppress SpiBusError off-device too.
+            # Real hardware behavior unchanged: flag not set to a truthy value still
+            # re-raises SpiBusError. Only truthy-value acceptance changed; conditional
+            # logic structure and logging unchanged. Cross-reference: docs/patterns/
+            # exception_handling.md (off-device suppression via boolean guard, not
+            # contextlib.suppress), KNOWN_DEFECTs §40.3 Finding 9.
+            if os.environ.get("PI_LORA_ALLOW_NO_HARDWARE", "false").lower() in {"true", "1", "yes", "on"}:
                 logger.warning(
                     "SPI bus open failed (suppressed for off-device testing): %s",
                     exc,

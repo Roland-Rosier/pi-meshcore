@@ -18,11 +18,16 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
-from typing import TypeVar
+from typing import TypeVar, cast
 
 logger = logging.getLogger(__name__)
 
-T = TypeVar("T")
+# PLAN-37 FIX (Fix 5 / KNOWN_DEFECTs §46.1.8): module-level TypeVar is public API
+# surface (importable as `from rfm9x_sx127x_blackboard import T`); renamed to private
+# `_T` for namespace hygiene. Type-only change, zero runtime effect. `T` is not
+# imported anywhere in src/ or tests/. Cross-reference: docs/coding_culture.md (private
+# prefix), KNOWN_DEFECTs §46.1.8.
+_T = TypeVar("_T")
 
 
 class VerificationState(Enum):
@@ -76,7 +81,7 @@ class Blackboard:
         """Retrieve value by key, return default if missing."""
         return self._store.get(key, default)
 
-    def get_typed(self, key: str, type_: type[T]) -> T:
+    def get_typed(self, key: str, type_: type[_T]) -> _T:
         """Retrieve value by key with runtime type check.
 
         Raises:
@@ -94,6 +99,15 @@ class Blackboard:
         NOT that its elements are strings. For type-safe generic validation,
         use explicit assertions after retrieval.
 
+        Deep container inspection (iterating elements and calling ``isinstance()``
+        on each) is an O(n) algorithm; ``get_typed`` performs a single O(1)
+        container-type check and does NOT descend into containers. Such deep
+        element-wise validation belongs in a DIFFERENT function (e.g. a dedicated
+        ``validate_deep_typed`` helper or a caller-side explicit loop/assertion),
+        not in ``get_typed``. ``get_typed`` deliberately remains surface-level only
+        (container type check) to preserve the O(1) speed of operation; it must not
+        be used for generic element validation.
+
         PLAN-16 FIX (§46.1.6): Missing key and wrong type are fundamentally
         different failure modes. Missing key raises KeyError (forces explicit
         handling); wrong type raises TypeError (signals data corruption). This
@@ -101,6 +115,14 @@ class Blackboard:
         check `key in blackboard` first. Cross-reference: KNOWN_DEFECTS §46.1.6,
         docs/patterns/exception_handling.md.
         """
+        # PLAN-37 FIX (Fix 3 / KNOWN_DEFECTs §46.1 Item 5): documented that deep
+        # container inspection (iterating elements with isinstance()) is an O(n)
+        # algorithm and belongs in a different function, not get_typed. get_typed
+        # stays surface-level only (single O(1) container-type check) for speed.
+        # Doc-only — zero runtime behavior; get_typed body unchanged. Cross-reference:
+        # docs/patterns/exception_handling.md (KeyError/TypeError contract),
+        # plan-36_spike_review.md §13.3, KNOWN_DEFECTs §46.1 Item 5. No semgrep rule
+        # required (docstring limitation is not code-detectable).
         try:
             value = self._store[key]
         except KeyError:
@@ -117,9 +139,17 @@ class Blackboard:
         """Remove key and value if present."""
         self._store.pop(key, None)
 
-    def pop(self, key: str, default: object = None) -> object:
+    # PLAN-37 FIX (Fix 4 / KNOWN_DEFECTs §46.1.7): `pop()` return type `object` was
+    # misleading and `default: object = None` inaccurate (None is not an object
+    # instance). Refined to the stored value type `_T | None`. Type-only change,
+    # zero runtime effect — `cast()` is a runtime no-op. `_store.pop()` returns
+    # `object` under mypy --strict, so `cast(_T | None, ...)` is required to satisfy
+    # the return-value check (no isinstance narrowing here). `_T` in scope from prior
+    # Fix 5 rename. Cross-reference: docs/coding_culture.md (type hinting standards),
+    # KNOWN_DEFECTs §46.1.7.
+    def pop(self, key: str, default: _T | None = None) -> _T | None:
         """Remove and return value, or default if missing."""
-        return self._store.pop(key, default)
+        return cast(_T | None, self._store.pop(key, default))
 
     def clear(self) -> None:
         """Remove all entries."""
