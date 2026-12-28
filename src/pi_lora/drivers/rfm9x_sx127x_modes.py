@@ -424,31 +424,65 @@ class _ConstantsMeta(type):
     LORA_MODE — any class attribute assignment raises AttributeError.
     """
 
+    # PLAN-39 FIX (Issue B / KNOWN_DEFECTs §46.1.11): Extracted duplicated
+    # getattr(cls, '_Constants').STATE_BITS.value pattern into _get_raw_state_bits()
+    # helper; all four properties delegate. DRY — single source of truth for the
+    # attribute access pattern. Behavior identical. Cross-reference: plan-39.md §3.
+    # NOTE: this is a plain (undecorated) function, not @classmethod. A @classmethod
+    # on a metaclass binds to the metaclass itself (type(X) when accessed via subclass
+    # X), so X._get_raw_state_bits() would receive _ConstantsMeta (no _Constants) and
+    # raise. The undecorated function binds to the mode class X, preserving the
+    # property getter's original cls semantics.
+    def _get_raw_state_bits(cls: type) -> int:
+        """Centralized read-only access to _Constants.STATE_BITS.value."""
+        raw: Any = getattr(cls, "_Constants").STATE_BITS.value  # noqa: B009
+        return raw.value if isinstance(raw, StateBits) else raw
+
     @property
     def STATE_BITS(cls) -> StateBits:
-        raw = getattr(cls, '_Constants').STATE_BITS.value  # noqa: B009
-        return StateBits(raw.value if isinstance(raw, StateBits) else raw)
+        return StateBits(cls._get_raw_state_bits())
 
     @property
     def MODE_BITS(cls) -> ModeBits:
-        raw = getattr(cls, '_Constants').STATE_BITS.value  # noqa: B009
-        bits = raw.value if isinstance(raw, StateBits) else raw
+        bits: int = cls._get_raw_state_bits()
         raw_mode: int = bits & RegisterLayout.RegOpMode.MASK_MODE
         return ModeBits(raw_mode)
 
     @property
     def META_MODE_BITS(cls) -> MetaModeBits:
-        raw = getattr(cls, '_Constants').STATE_BITS.value  # noqa: B009
-        bits = raw.value if isinstance(raw, StateBits) else raw
+        bits: int = cls._get_raw_state_bits()
         raw_meta: int = (bits & RegisterLayout.RegOpMode.MASK_META) >> 4
         return MetaModeBits(raw_meta)
 
     @property
     def LORA_MODE(cls) -> LoraMode:
-        raw = getattr(cls, '_Constants').STATE_BITS.value  # noqa: B009
-        bits = raw.value if isinstance(raw, StateBits) else raw
+        bits: int = cls._get_raw_state_bits()
         mask_result: int = bits & LoraMode.LORA_STATE_BIT.value
         return LoraMode.LORA if mask_result else LoraMode.FSK_OOK
+
+    # PLAN-39 FIX (Issue A / KNOWN_DEFECTs §46.1.10): _ConstantsMeta.__new__ validates
+    # that each subclass defines a nested _Constants(Enum) with a STATE_BITS member at
+    # class-definition time. Previously a missing _Constants/STATE_BITS raised an unclear
+    # AttributeError at property access; now a descriptive TypeError fires immediately at
+    # import/class-definition time. "Make it impossible to write the wrong code."
+    # Cross-reference: plan-39.md §2, KNOWN_DEFECTs §46.1.10.
+    def __new__(
+        mcs: type["_ConstantsMeta"],
+        name: str,
+        bases: tuple[type, ...],
+        namespace: dict[str, Any],
+    ) -> "_ConstantsMeta":
+        cls = super().__new__(mcs, name, bases, namespace)
+        constants = getattr(cls, "_Constants", None)
+        if constants is None:
+            raise TypeError(
+                f"{name} must define a nested _Constants(Enum) class with STATE_BITS member"
+            )
+        if not hasattr(constants, "STATE_BITS"):
+            raise TypeError(
+                f"{name}._Constants must define a STATE_BITS enum member"
+            )
+        return cls
 
     # PLAN-27 FIX (§46.1.9 / KNOWN_DEFECTS §46.1.9): documented that `_ConstantsMeta.__setattr__` blocks ALL class attribute assignment by design — mode classes are immutable singletons; all state lives in the blackboard.
     def __setattr__(self, name: str, value: Any) -> None:

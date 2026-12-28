@@ -26,6 +26,7 @@ Each case targets a single documented branch and asserts the observable contract
 """
 
 import inspect
+from enum import Enum
 from unittest.mock import MagicMock
 
 import pytest
@@ -43,6 +44,7 @@ from pi_lora.drivers.rfm9x_sx127x_modes import (
     StateBitsMapping,
     UnknownState,
     _assert_state_bits_mapping_complete,
+    _ConstantsMeta,
 )
 from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
 from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
@@ -195,3 +197,26 @@ def test_opt_out_from_scheduler_no_uses_cast() -> None:
     source = inspect.getsource(Rfm9xSx127xMode)
     assert "cast(SchedulerRegistration" not in source
     assert "isinstance(sched, SchedulerRegistration)" in source
+
+
+# PLAN-39 FIX (Issue A / KNOWN_DEFECTs §46.1.10) negative tests: prove the
+# _ConstantsMeta.__new__ validation fires at class-definition time. NoConstants uses
+# _ConstantsMeta as metaclass (standalone) because getattr falls back to inherited
+# _Constants -- a subclass of Rfm9xSx127xMode omitting _Constants would inherit it and
+# NOT raise. NoStateBits defines its own _Constants (shadowing inherited) without
+# STATE_BITS, which DOES raise. Cross-reference: plan-39.md §2, KNOWN_DEFECTs §46.1.10.
+def test_metaclass_rejects_missing_constants() -> None:
+    """A mode subclass with no _Constants namespace is rejected at definition time."""
+    with pytest.raises(TypeError) as exc_info:
+        class NoConstants(metaclass=_ConstantsMeta):
+            pass
+    assert "must define a nested _Constants" in str(exc_info.value)
+
+
+def test_metaclass_rejects_missing_state_bits() -> None:
+    """A _Constants enum without STATE_BITS is rejected at definition time."""
+    with pytest.raises(TypeError) as exc_info:
+        class NoStateBits(Rfm9xSx127xMode):
+            class _Constants(Enum):
+                MODE_BITS = 0  # no STATE_BITS member
+    assert "_Constants must define a STATE_BITS" in str(exc_info.value)
