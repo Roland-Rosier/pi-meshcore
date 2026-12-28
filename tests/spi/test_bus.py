@@ -390,3 +390,34 @@ class TestRealSpiBusCancellationRace:
             # Release the blocked workers so they complete.
             release.set()
             await asyncio.wait_for(task2, timeout=1.0)
+
+
+class TestRealSpiBusXfer2BooleanRejection:
+    """Issue 2 / KNOWN_DEFECTs §35.4.2 FIX: ``xfer2`` rejects booleans as bytes.
+
+    ``bool`` is a subclass of ``int`` in Python, so ``isinstance(True, int)`` is
+    ``True``. The pre-fix byte check
+    ``not isinstance(byte, int) or byte < 0 or byte > 255`` therefore accepted
+    ``True`` (== 1) and ``False`` (== 0) as valid bytes, silently corrupting the
+    SPI transfer. The PLAN-38 fix inserts an ``isinstance(byte, bool)`` check
+    *before* the int check so booleans raise ``ValueError`` instead of passing.
+
+    These negative tests pin the rejection: ``xfer2([True])`` and
+    ``xfer2([False])`` must raise ``ValueError`` before reaching the kernel.
+    """
+
+    @pytest.mark.asyncio
+    async def test_xfer2_rejects_boolean_true(self) -> None:
+        """``xfer2([True])`` raises ``ValueError`` (True is not a valid byte)."""
+        with FakeSpiBusKernelFactory().create_bus(bus=0, device=0) as bus:
+            with pytest.raises(ValueError) as exc_info:
+                await bus.xfer2([True])
+            assert "data[0]" in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_xfer2_rejects_boolean_false(self) -> None:
+        """``xfer2([False])`` raises ``ValueError`` (False is not a valid byte)."""
+        with FakeSpiBusKernelFactory().create_bus(bus=0, device=0) as bus:
+            with pytest.raises(ValueError) as exc_info:
+                await bus.xfer2([False])
+            assert "data[0]" in str(exc_info.value)

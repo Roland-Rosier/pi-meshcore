@@ -15,8 +15,14 @@ from pi_lora.framework.events import (
     EventType,
     is_init_done_event,
 )
+
+# PLAN-38 FIX (Issue 5 / KNOWN_DEFECTs §35.4.9): import ConfigLoadError from
+# pi_lora.framework.exceptions. get_assembly_config() raises ConfigLoadError
+# (application.py); without explicit handler it falls through to
+# generic except Exception, losing the specific error type.
 from pi_lora.framework.exceptions import (
     AssemblyNotFoundError,
+    ConfigLoadError,
     DeviceAttachmentNotFoundError,
 )
 
@@ -57,7 +63,13 @@ async def test_hardware_impl(
         except AssemblyNotFoundError as e:
             console.print(f"[red]Error:[/red] {e}")
             raise typer.Exit(code=1) from None
+        # PLAN-38 FIX (Issue 5 / KNOWN_DEFECTs §35.4.9): explicit except ConfigLoadError
+        # handler before except Exception so config load failures are caught with the
+        # specific error type instead of falling through to generic handler.
         except DeviceAttachmentNotFoundError as e:
+            console.print(f"[red]Error:[/red] {e}")
+            raise typer.Exit(code=1) from None
+        except ConfigLoadError as e:
             console.print(f"[red]Error:[/red] {e}")
             raise typer.Exit(code=1) from None
         except Exception as e:

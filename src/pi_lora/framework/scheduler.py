@@ -568,31 +568,45 @@ class InterruptBridge:
                     pass  # Race: queue emptied between full and get; just drop new
                 except queue.Full:
                     pass  # Queue still full after get; newest dropped. Bounded, no corruption.
-                # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
-                logger.warning(
-                    "Interrupt queue full (maxsize=%d); dropped oldest interrupt "
-                    "for GPIO %d to make room for newest. Malicious/buggy GPIO driver?",
-                    self._max_queue_size,
-                    gpio_pin,
-                )
-            # Monitoring threshold check inside lock for consistency (Fix 9).
-            if self._trigger_queue.qsize() >= self._monitor_queue_depth_threshold:
-                # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
-                logger.warning(
-                    "Interrupt queue depth %d reached monitoring threshold %d; "
-                    "abnormal interrupt rate detected (GPIO %d).",
-                    self._trigger_queue.qsize(),
-                    self._monitor_queue_depth_threshold,
-                    gpio_pin,
-                )
-            # Scheduler fix: _loop read is atomic with queue ops under trigger_lock.
-            # See docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
-            loop = self._loop
-            if loop is not None and self._drain_event is not None:
-                # Scheduler fix: use captured loop from start() (Plan-17). See
-                # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
-                with contextlib.suppress(RuntimeError, AttributeError):
-                    loop.call_soon_threadsafe(self._drain_event.set)
+            # PLAN-38 FIX (Issue 3 / KNOWN_DEFECTs §35.4.1): capture queue state inside
+            # the lock; perform logging outside the lock so trigger_interrupt()'s
+            # critical section stays minimal. Queue operations unchanged.
+            queue_full = self._trigger_queue.qsize() >= self._monitor_queue_depth_threshold
+            qsize = self._trigger_queue.qsize()
+
+        # PLAN-38 FIX (Issue 3 / KNOWN_DEFECTs §35.4.1): moved logger.warning() calls
+        # outside with self._trigger_lock: to minimize critical section duration.
+        # trigger_interrupt() runs from GPIO driver threads (sync context); holding the
+        # lock during slow logging blocks other GPIO interrupt threads from queueing
+        # interrupts. Queue state (queue_full, qsize) captured inside lock; logging
+        # performed outside lock. Queue operations unchanged.
+        if queue_full:
+            # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+            logger.warning(
+                "Interrupt queue full (maxsize=%d); dropped oldest interrupt "
+                "for GPIO %d to make room for newest. Malicious/buggy GPIO driver?",
+                self._max_queue_size,
+                gpio_pin,
+            )
+        # Monitoring threshold check outside lock to minimize critical section duration
+        # (PLAN-38 FIX Issue 3 / KNOWN_DEFECTs §35.4.1).
+        if qsize >= self._monitor_queue_depth_threshold:
+            # PLAN-21 FIX (Issue 4 / KNOWN_DEFECTs §30.11, §32.9): module-level logger.
+            logger.warning(
+                "Interrupt queue depth %d reached monitoring threshold %d; "
+                "abnormal interrupt rate detected (GPIO %d).",
+                qsize,
+                self._monitor_queue_depth_threshold,
+                gpio_pin,
+            )
+        # Scheduler fix: _loop read is atomic with queue ops under trigger_lock.
+        # See docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
+        loop = self._loop
+        if loop is not None and self._drain_event is not None:
+            # Scheduler fix: use captured loop from start() (Plan-17). See
+            # docs/plan_summaries/2026_10_08_hardening_spike.md 'Scheduler (Plans 4-38)'.
+            with contextlib.suppress(RuntimeError, AttributeError):
+                loop.call_soon_threadsafe(self._drain_event.set)
 
     async def start(self) -> None:
         self._running = True

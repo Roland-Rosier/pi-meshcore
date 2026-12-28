@@ -29,8 +29,14 @@ from rich.table import Table
 
 from pi_lora.drivers.rfm9x_sx127x_radio_instance import RadioInstanceConfig
 from pi_lora.framework.application import Application
+
+# PLAN-38 FIX (Issue 4 / KNOWN_DEFECTs §35.4.8): import ConfigLoadError from
+# pi_lora.framework.exceptions. get_assembly_config() raises ConfigLoadError
+# (application.py); without explicit handler it falls through to
+# generic except Exception, losing the specific error type.
 from pi_lora.framework.exceptions import (
     AssemblyNotFoundError,
+    ConfigLoadError,
     DeviceAttachmentNotFoundError,
 )
 
@@ -171,7 +177,13 @@ async def show_config(
     except AssemblyNotFoundError as e:
         typer.echo(f"Error: {e}", file=sys.stderr)
         raise typer.Exit(code=1) from None
+    # PLAN-38 FIX (Issue 4 / KNOWN_DEFECTs §35.4.8): explicit except ConfigLoadError
+    # handler before except Exception so config load failures are caught with the
+    # specific error type instead of falling through to generic handler.
     except DeviceAttachmentNotFoundError as e:
+        typer.echo(f"Error: {e}", file=sys.stderr)
+        raise typer.Exit(code=1) from None
+    except ConfigLoadError as e:
         typer.echo(f"Error: {e}", file=sys.stderr)
         raise typer.Exit(code=1) from None
     except Exception as e:

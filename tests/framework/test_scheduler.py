@@ -15,6 +15,7 @@
 """Unit tests for scheduler components: TimerScheduler, IdlePacer, InterruptBridge."""
 
 import asyncio
+import inspect
 import threading
 import time
 import warnings
@@ -840,6 +841,88 @@ class TestInterruptBridge:
             assert args[1] == 3
             assert args[2] == 2
             assert args[3] == 27
+
+    def test_trigger_interrupt_logging_outside_lock(self) -> None:
+        # PLAN-38 FIX (Issue 3 / KNOWN_DEFECTs §35.4.1): trigger_interrupt() must NOT
+        # hold self._trigger_lock during logger.warning(). The lock is a
+        # threading.RLock used by GPIO driver threads (sync context); logging while
+        # holding the lock blocks other GPIO interrupt threads from queueing. The fix
+        # captures queue state (queue_full, qsize) inside the lock, then logs outside
+        # it. This AST-level regression proves no logger.warning Call is nested inside
+        # the ``with self._trigger_lock:`` block, while the queue ops (put_nowait /
+        # get_nowait) remain inside the lock — behavior preserved, only logging relocated.
+        import ast  # local import to keep module surface clean
+        import textwrap  # local import to keep module surface clean
+
+        source = inspect.getsource(InterruptBridge.trigger_interrupt)
+        # getsource returns the method indented inside its class; dedent to a
+        # module-level def so ast.parse accepts it.
+        tree = ast.parse(textwrap.dedent(source))
+        func_node = next(
+            n for n in tree.body if isinstance(n, ast.FunctionDef)
+        )
+
+        def find_lock_with(node: ast.AST) -> ast.With | None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.With):
+                    # 3.13 withitem exposes the context expression via .context_expr
+                    # (the .context / .elts aliases are deprecated).
+                    for item in child.items:
+                        ctx = item.context_expr
+                        if (
+                            isinstance(ctx, ast.Attribute)
+                            and ctx.attr == "_trigger_lock"
+                        ):
+                            return child
+                    found = find_lock_with(child)
+                    if found is not None:
+                        return found
+            return None
+
+        lock_with = find_lock_with(func_node)
+        assert lock_with is not None, (
+            "trigger_interrupt must use self._trigger_lock as its critical section"
+        )
+
+        def iter_calls(node: ast.AST) -> list[ast.Call]:
+            calls: list[ast.Call] = []
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Call):
+                    calls.append(child)
+                calls.extend(iter_calls(child))
+            return calls
+
+        calls_in_lock = [
+            call
+            for call in iter_calls(lock_with)
+            if isinstance(getattr(call, "func", None), ast.Attribute)
+            and getattr(call.func, "attr", None) == "warning"
+        ]
+        assert not calls_in_lock, (
+            "PLAN-38 FIX (Issue 3): logger.warning must not be inside the "
+            "self._trigger_lock critical section"
+        )
+
+        # The logger.warning calls still exist in the function (relocated outside).
+        warning_calls = [
+            call
+            for call in iter_calls(func_node)
+            if isinstance(getattr(call, "func", None), ast.Attribute)
+            and getattr(call.func, "attr", None) == "warning"
+        ]
+        assert len(warning_calls) >= 2, (
+            "Both the queue-full and monitoring warnings must still be logged"
+        )
+
+        # Queue operations remain inside the lock (behavioral contract preserved).
+        queue_ops_in_lock = [
+            call
+            for call in iter_calls(lock_with)
+            if isinstance(getattr(call, "func", None), ast.Attribute)
+            and getattr(call.func, "attr", None) in {"put_nowait", "get_nowait"}
+        ]
+        assert any(call.func.attr == "put_nowait" for call in queue_ops_in_lock)
+        assert any(call.func.attr == "get_nowait" for call in queue_ops_in_lock)
 
     def test_interrupt_bridge_bounded_queue_drop_oldest(self) -> None:
         # CR-6 FIX: the trigger queue is bounded (maxsize=10000) with a

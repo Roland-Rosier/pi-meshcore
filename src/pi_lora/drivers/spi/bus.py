@@ -492,8 +492,14 @@ class RealSpiBus:
         #    loop reports exactly which element is invalid.
         #  - ``bytearray(data)`` round-trip would not catch non-int elements or
         #    negatives; the explicit per-element check is the only safe approach.
+        # PLAN-38 FIX (Issue 2 / KNOWN_DEFECTs §35.4.2): reject booleans as SPI
+        # bytes.
+        # bool is a subclass of int in Python, so isinstance(True, int) == True previously
+        # let booleans pass as valid bytes (True=1, False=0), causing silent data
+        # corruption. Check isinstance(byte, bool) first to reject them. Bug fix only —
+        # no behavior change for valid int inputs.
         for i, byte in enumerate(data):
-            if not isinstance(byte, int) or byte < 0 or byte > 255:
+            if isinstance(byte, bool) or not isinstance(byte, int) or byte < 0 or byte > 255:
                 raise ValueError(
                     f"SPI xfer2 data[{i}] = {byte!r} not a valid byte (0-255)"
                 )
