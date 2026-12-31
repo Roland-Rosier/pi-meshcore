@@ -18,6 +18,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -662,3 +663,32 @@ class TestMROResolution:
             bus.register_handler(TestCommand, lambda _cmd: None, priority=0)
         bus.register_handler(TestCommand, lambda _cmd: None, priority=-1)
         assert bus._handlers[TestCommand][1] == -1
+
+
+class TestDefect489:
+    """Defect §48.9: ``dispatch()`` catches ``asyncio.TimeoutError`` from
+    ``module.event_queue.put()``, logs a warning, and raises a domain
+    ``asyncio.TimeoutError``."""
+
+    @pytest.mark.asyncio
+    async def test_dispatch_catches_module_queue_timeout(
+        self, monkeypatch, caplog
+    ) -> None:
+        """dispatch() catches asyncio.TimeoutError, logs warning, raises domain TimeoutError."""
+
+        async def _timeout_put(event, timeout=5.0):
+            raise TimeoutError()
+
+        module = MagicMock()
+        module.event_queue.put.side_effect = _timeout_put
+
+        bus = CommandBus()
+        bus._module_resolver = lambda cmd: module
+
+        with caplog.at_level(logging.WARNING), pytest.raises(
+            TimeoutError, match="Command queue full"
+        ):
+            await bus.dispatch(TestCommand())
+
+        assert "timed out" in caplog.text
+

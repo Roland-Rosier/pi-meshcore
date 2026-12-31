@@ -174,7 +174,11 @@ def _decrement_spidev_patch() -> None:
     with _spidev_patch_lock:
         global _spidev_patch_active
         _spidev_patch_active -= 1
-        assert _spidev_patch_active >= 0, "Patch counter underflow"
+        # PLAN-41 FIX (§48.6 / known_defects §48.6): assert stripped under python -O,
+        # so counter underflow goes undetected in optimized mode. Use an explicit
+        # if-check that raises RuntimeError unconditionally instead of assert.
+        if _spidev_patch_active < 0:
+            raise RuntimeError("Patch counter underflow")
 
 
 def _is_spidev_patch_active() -> bool:
@@ -421,16 +425,10 @@ class RealSpiBus:
             # callers already handle RuntimeError("SPI bus not opened").
             if self._spidev is None:
                 raise RuntimeError("SPI bus not opened")
-            # PLAN-40 FIX (§47.6 / known_defects §47.6): re-check _spidev is None
-            # immediately before asyncio.to_thread(self._spidev.xfer2, data) inside
-            # the lock scope. Concurrent close() could null _spidev between the
-            # initial check above and the C call, causing
-            # AttributeError: 'NoneType' object has no attribute 'xfer2'. The re-check
-            # converts that race to a clean RuntimeError("SPI bus not opened").
-            # Residual window between re-check and C call remains a documented known
-            # limitation. Cross-reference: plan-40.md §6, code_review-39.1.json finding 7.
-            if self._spidev is None:
-                raise RuntimeError("SPI bus not opened")
+            # PLAN-41 FIX (§48.7 / known_defects §48.7): removed redundant dead-code
+            # re-check of self._spidev is None. Two consecutive synchronous None checks
+            # (with no await between them) cannot race — nothing mutates _spidev between
+            # them — so the second check is unreachable dead code.
             return await asyncio.wait_for(
                 asyncio.to_thread(self._spidev.xfer2, data),
                 timeout=self._xfer_timeout,

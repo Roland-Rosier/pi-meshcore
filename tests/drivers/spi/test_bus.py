@@ -535,3 +535,16 @@ class TestDefect476:
             lock = await get_bus_lock(0)
             with pytest.raises(RuntimeError, match="SPI bus not opened"):
                 await bus._xfer2_with_lock(lock, [0x01])
+
+
+class TestDefect486:
+    """Defect §48.6: ``_decrement_spidev_patch()`` raises ``RuntimeError``
+    (not ``AssertionError``) when the patch counter underflows under ``-O``."""
+
+    def test_decrement_spidev_patch_raises_runtime_error_on_underflow(self) -> None:
+        import pi_lora.drivers.spi.bus as bus
+
+        bus._spidev_patch_active = 0
+        with pytest.raises(RuntimeError, match="Patch counter underflow"):
+            bus._decrement_spidev_patch()
+

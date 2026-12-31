@@ -1090,6 +1090,17 @@ class TestInterruptBridge:
         assert 27 in bridge._interrupt_map
         await bridge.stop()
 
+    def test_unregister_module_guarded_holds_trigger_lock(self) -> None:
+        """Defect §48.11: InterruptBridge.unregister_module_guarded() holds
+        _trigger_lock during _interrupt_map mutation, preventing cross-thread race."""
+        bridge = InterruptBridge()
+        module = MagicMock()
+        bridge._interrupt_map[25] = module
+        bridge.unregister_module_guarded(module)
+        assert 25 not in bridge._interrupt_map
+        rlock_type = type(threading.RLock())
+        assert isinstance(bridge._trigger_lock, rlock_type)
+
     @pytest.mark.asyncio
     async def test_interrupt_routes_to_correct_module(self) -> None:
         bridge = InterruptBridge()

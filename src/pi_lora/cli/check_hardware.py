@@ -108,12 +108,17 @@ async def detect_modules(
     # closed — do not rely on __del__ alone.
     # KNOWN_DEFECTs §33.4.2 FIX (Item 4): build ce_pins from --ce0/--ce1 options
     # instead of hardcoding [0, 1]. Both → [0, 1]; only --ce0 → [0]; only --ce1 → [1];
-    # neither → [] (LoRaModuleDetector([]) constructs zero modules — safe).
-    ce_pins: list[int] = []
-    if ce0 is not None:
-        ce_pins.append(0)
-    if ce1 is not None:
-        ce_pins.append(1)
+    # neither → None (LoRaModuleDetector(None) defaults to [0, 1]).
+    ce_pins: list[int] | None = None
+    if ce0 is not None or ce1 is not None:
+        ce_pins = []
+        if ce0 is not None:
+            ce_pins.append(0)
+        if ce1 is not None:
+            ce_pins.append(1)
+    # PLAN-41 FIX (§48.2 / known_defects §48.2): ce_pins defaults to None, not [].
+    # LoRaModuleDetector.__init__ applies its [0, 1] default only when ce_pins is None;
+    # passing [] constructs zero modules and no hardware is detected.
     with LoRaModuleDetector(ce_pins=ce_pins) as detector:
         results = detector.detect_modules(extended=extended)
 
@@ -124,13 +129,13 @@ async def detect_modules(
         if ce0 is not None or ce1 is not None:
             config = LoRaModuleConfig(
                 ce0_expected_module_type=cast(
-                    Literal["rfm95w", "rfm98w", "none", "sx1276", "sx1278"], ce0
-                )
+                    Literal["rfm95w", "rfm98w", "none"], ce0
+                )  # PLAN-41 FIX (§48.3 / known_defects §48.3): narrow cast to match _normalise_module_type return type; sx1276/sx1278 normalise to rfm95w/rfm98w so are never returned
                 if ce0 is not None
                 else None,
                 ce1_expected_module_type=cast(
-                    Literal["rfm95w", "rfm98w", "none", "sx1276", "sx1278"], ce1
-                )
+                    Literal["rfm95w", "rfm98w", "none"], ce1
+                )  # PLAN-41 FIX (§48.3 / known_defects §48.3): narrow cast to match _normalise_module_type return type; sx1276/sx1278 normalise to rfm95w/rfm98w so are never returned
                 if ce1 is not None
                 else None,
             )

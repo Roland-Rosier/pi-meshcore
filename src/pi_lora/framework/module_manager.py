@@ -250,16 +250,18 @@ class ModuleManager:
                 # and change the exception semantics the rollback tests assert on. Real
                 # Rfm9xSx127xModule instances set the scheduler reference for opt-in idle.
                 # PLAN-8 FIX (§14.10): Replace hasattr with try/except (EAFP pattern).
+                # PLAN-41 FIX (§48.10 / known_defects §48.10): Remove fragile tests. namespace
+                # heuristic — warn always when set_scheduler_registration is missing so genuine
+                # refactoring errors surface regardless of how the module was defined.
                 try:
                     module.set_scheduler_registration(scheduler)
                 except AttributeError:
                     # Test double without set_scheduler_registration — skip cleanly
-                    # BUT warn if this looks like a real module (production code bug)
-                    if not type(module).__module__.startswith("tests."):
-                        logger.warning(
-                            "Module %s missing set_scheduler_registration — possible refactoring error",
-                            type(module).__name__
-                        )
+                    # Warning always emitted per PLAN-41 FIX (§48.10).
+                    logger.warning(
+                        "Module %s missing set_scheduler_registration — possible refactoring error",
+                        type(module).__name__
+                    )
                     pass
 
                 # Plan-13 registration order + pending list pattern

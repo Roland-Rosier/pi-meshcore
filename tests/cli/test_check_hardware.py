@@ -57,15 +57,15 @@ async def test_detect_modules_ce_pins_from_cli_options() -> None:
     """--ce0/--ce1 options control which CE pins are scanned (Item 4 / §33.4.2).
 
     Verify LoRaModuleDetector is constructed with ce_pins=[0] when only --ce0,
-    [1] when only --ce1, [0, 1] when both, and [] when neither. This is the
+    [1] when only --ce1, [0, 1] when both, and None when neither. This is the
     negative test for PLAN-33 FIX (Issue 4): the previous hardcode [0, 1] would
     always pass [0, 1] and never honour a single --ce0 or --ce1 option.
     """
-    cases: tuple[tuple[str | None, str | None, list[int]], ...] = (
+    cases: tuple[tuple[str | None, str | None, list[int] | None], ...] = (
         ("rfm95w", "none", [0, 1]),
         ("rfm95w", None, [0]),
         (None, "rfm98w", [1]),
-        (None, None, []),
+        (None, None, None),
     )
     for ce0, ce1, expected_pins in cases:
         with mock.patch(

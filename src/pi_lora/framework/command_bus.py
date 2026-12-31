@@ -250,4 +250,23 @@ class CommandBus:
         # by InterruptBridge/TimerScheduler are not viable. A 5s timeout bounds wait if the
         # module's event loop has stopped/crashed while commands keep arriving.
         # Cross-reference: KNOWN_DEFECTs §5.15, docs/patterns/scheduler_patterns.md Pattern 4.
-        await asyncio.wait_for(module.event_queue.put(event), timeout=5.0)
+        #
+        # PLAN-41 FIX (§48.9 / known_defects §48.9): asyncio.wait_for() raises
+        # asyncio.TimeoutError when the 5s deadline elapses. dispatch() previously let
+        # this propagate uncaught, which could crash any caller on a slow or stuck module
+        # event queue. Mechanism: catch asyncio.TimeoutError specifically (a subclass of
+        # Exception, ordered before except Exception), log a warning via module-level
+        # logger, then re-raise a domain-level asyncio.TimeoutError so callers observe a
+        # bounded failure instead of an indefinite block. Root cause: an uncaught
+        # TimeoutError escaping dispatch() could crash callers.
+        try:
+            await asyncio.wait_for(module.event_queue.put(event), timeout=5.0)
+        except asyncio.TimeoutError:  # noqa: UP041
+            logger.warning(
+                "Command '%s' timed out posting to module event queue after 5s; "
+                "module may be stuck",
+                type(command).__name__,
+            )
+            raise asyncio.TimeoutError(  # noqa: UP041
+                f"Command queue full for {type(command).__name__}"
+            ) from None

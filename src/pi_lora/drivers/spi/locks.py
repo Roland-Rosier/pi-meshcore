@@ -171,7 +171,12 @@ async def get_bus_lock(bus_number: int) -> SpiLock:
         registry_lock = await asyncio.wait_for(
             _registry.acquire(), timeout=LOCK_ACQUIRE_TIMEOUT
         )
-    except TimeoutError as err:
+    # PLAN-41 FIX (§48.8 / known_defects §48.8): asyncio.wait_for() raises
+    # asyncio.TimeoutError on timeout, not the built-in TimeoutError. On Python
+    # < 3.11, asyncio.TimeoutError is concurrent.futures.TimeoutError and is NOT
+    # a subclass of built-in TimeoutError, so catching built-in TimeoutError would
+    # miss it. Catch asyncio.TimeoutError explicitly for version-independent safety.
+    except asyncio.TimeoutError as err:  # noqa: UP041
         logger.warning(
             "SPI registry lock acquisition timeout on bus lock registry "
             "(%.1fs). Lock may be held by another caller.",

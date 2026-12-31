@@ -139,15 +139,17 @@ class LoRaModuleDetector:
             if spi_dev is not None:
                 # PLAN-8 FIX (§14.10): Replace hasattr with try/except (EAFP).
                 # The hasattr check was a duck-typing guard for test doubles.
+                # PLAN-32 FIX (§48.5 / known_defects §48.5): Catch only OSError.
+                # spidev.close() raises OSError on OS-level failures; programming
+                # errors (TypeError, RuntimeError, etc.) must propagate rather than be masked.
+                # PLAN-41 FIX (§48.5 / known_defects §48.5): Anti-regression — this comment
+                # block must stay above the try block; a comment between except clauses
+                # visually breaks the try/except chain.
                 try:
                     spi_dev.close()
                 except AttributeError:
                     # Test double without close method — ignore
                     pass
-# PLAN-32 FIX (Issue 2 / KNOWN_DEFECTs §46.1.1 / code_review-14.3 items 1, 5):
-# Catch only OSError (IOError is an alias for OSError in Python 3.11+).
-# spidev.close() raises OSError on OS-level failures; programming errors
-# (TypeError, RuntimeError, etc.) must propagate rather than be masked.
                 except OSError as e:
                     logger.warning(
                         "Failed to close SPI device for CE %s: %s", module.ce_pin, e

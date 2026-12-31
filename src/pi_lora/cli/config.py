@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -102,12 +101,13 @@ def _format_config_json(config: RadioInstanceConfig | list[RadioInstanceConfig])
                 "antenna_type": obj.antenna_type,
                 "antenna_gain_db": obj.antenna_gain_db,
             }
-        # Allowlist of known-safe dataclass types. RadioInstanceConfig is handled by
-        # the explicit branch above; any other dataclass is treated as opaque to
-        # prevent sensitive fields from leaking into JSON. See KNOWN_DEFECTs §33.4.13.
-        known_safe_types: frozenset[type] = frozenset({RadioInstanceConfig})
-        if dataclasses.is_dataclass(obj) and type(obj) not in known_safe_types:
-            return obj
+        # PLAN-41 FIX (§48.4 / known_defects §48.4): removed redundant known_safe_types
+        # allowlist. RadioInstanceConfig is handled by the explicit isinstance branch
+        # above and returns early, so any remaining dataclass always failed the
+        # allowlist check (type(obj) not in known_safe_types was always True). The
+        # frozenset added complexity with no behavioural effect; root cause was dead
+        # code. Fix mechanism: delete the frozenset and the dead if-block so any
+        # dataclass falls through to the generic return obj below unchanged.
         if isinstance(obj, list | tuple):
             return [_serialize(item) for item in obj]
         return obj

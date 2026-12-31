@@ -268,7 +268,7 @@ class TestCePinMapping:
             ("rfm95w", None, [0]),
             (None, "rfm98w", [1]),
             ("rfm95w", "rfm98w", [0, 1]),
-            (None, None, []),
+            (None, None, None),
         ],
     )
     def test_ce_pins_reflect_cli_options(

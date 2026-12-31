@@ -821,6 +821,14 @@ class InterruptBridge:
                 self._failure_counts.pop(gpio_pin, None)
                 self._backoff_until.pop(gpio_pin, None)
 
+    # PLAN-41 FIX (§48.11 / known_defects §48.11): guard _interrupt_map mutation
+    # with _trigger_lock to prevent cross-thread race between the to_thread worker
+    # (del entries) and the event loop thread (_interrupt_task reads).
+    # _trigger_lock is a threading.RLock safe to use without an event loop.
+    def unregister_module_guarded(self, module: Rfm9xSx127xModule) -> None:
+        with self._trigger_lock:
+            self.unregister_module(module)
+
 
 class Scheduler:
     """Composes TimerScheduler, IdlePacer, and InterruptBridge."""
@@ -855,7 +863,11 @@ class Scheduler:
         unregister_coros = [
             self.timer_scheduler.unregister_module(module),
             self._unregister_idle(module),
-            asyncio.to_thread(self.interrupt_bridge.unregister_module, module),
+            # PLAN-41 FIX (§48.11 / known_defects §48.11): route through
+            # unregister_module_guarded so _interrupt_map mutation is serialized
+            # against _trigger_lock, eliminating the cross-thread race with the
+            # event loop thread's _interrupt_task reader.
+            asyncio.to_thread(self.interrupt_bridge.unregister_module_guarded, module),
         ]
         results = await asyncio.gather(
             *unregister_coros, return_exceptions=True
