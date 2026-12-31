@@ -679,6 +679,25 @@ class InterruptBridge:
                                 ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
                             )
 
+        # PLAN-40 FIX (§47.10 / known_defects §47.10): drain _async_trigger_queue a second time
+        # after the _trigger_queue drain, before cancelling tasks. Items added to
+        # _async_trigger_queue via successful put_nowait() during the _trigger_queue drain
+        # were never delivered to modules (delivery only ran in the except QueueFull block),
+        # causing silent interrupt data loss during shutdown.
+        # Cross-reference: plan-40.md §10, code_review-39.1.json findings 12 and 13.
+        if self._async_trigger_queue is not None:
+            while not self._async_trigger_queue.empty():
+                try:
+                    gpio_pin = self._async_trigger_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                module = self._interrupt_map.get(gpio_pin)
+                if module:
+                    with contextlib.suppress(asyncio.QueueFull, AttributeError):
+                        module.event_queue.put_nowait(
+                            ModuleEvent(EventType.INTERRUPT, InterruptEvent(gpio_pin))
+                        )
+
         # Now safe to cancel tasks — all queued interrupts processed
         if self._task and not self._task.done():
             self._task.cancel()

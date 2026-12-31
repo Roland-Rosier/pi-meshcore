@@ -69,6 +69,10 @@ async def _rollback_pending(
     # which raises ExceptionGroup (scheduler.py:659). ExceptionGroup is BaseException,
     # not Exception. Match Application.stop() pattern (application.py:217).
     # Module Manager Plans 4-38: rollback ExceptionGroup handling.
+    # PLAN-40 FIX (8.18 / known_defects 8.18): rollback loop now catches ExceptionGroup
+    # and Exception from scheduler.unregister_module(). Previously unregister errors were
+    # not caught, leaving remaining modules unregistered and scheduler holding references.
+    # Cross-reference: plan-40.md §12, code_review-27.2.
     for module in reversed(pending_modules):
         try:
             await scheduler.unregister_module(module)

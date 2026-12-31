@@ -86,7 +86,8 @@ class SpiLock(Protocol):
     def locked(self) -> bool: ...
 
 
-# LAZY INITIALIZation - no aiologic import at module level
+# PLAN-40 FIX (§47.9 / known_defects §47.9): corrected comment typo "LAZY INITIALIZation" to "LAZY INITIALIZATION" at locks.py line 89. Cosmetic comment fix only; no behavior change. Cross-reference: plan-40.md §9, code_review-39.1.json finding 11.
+# LAZY INITIALIZATION - no aiologic import at module level
 _registry: LazyAsyncLock = LazyAsyncLock()
 _aiologic_module: Any = None
 _bus_locks: dict[int, Any] = {}
@@ -176,7 +177,12 @@ async def get_bus_lock(bus_number: int) -> SpiLock:
             "(%.1fs). Lock may be held by another caller.",
             LOCK_ACQUIRE_TIMEOUT,
         )
-        # Lazy import to avoid the circular dependency bus.py -> locks.py -> bus.py.
+        # PLAN-40 FIX (§47.8 / known_defects §47.8): documented intentional lazy import of
+        # SpiBusError inside get_bus_lock(). The lazy import breaks the bus.py <- locks.py <-
+        # bus.py circular dependency but defers any bus.py import failure to call time
+        # (surfaces as ImportError inside get_bus_lock() rather than at import time). This is
+        # an accepted tradeoff; do not restructure to module-level import.
+        # Cross-reference: plan-40.md §8, code_review-39.1.json finding 10.
         from .bus import SpiBusError
 
         raise SpiBusError(

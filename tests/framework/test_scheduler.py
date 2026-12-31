@@ -2022,3 +2022,17 @@ async def test_scheduler_unregister_aggregates_component_errors() -> None:
     for got, want in zip(contained, expected, strict=True):
         assert type(got) is type(want)
         assert got.args == want.args
+
+
+@pytest.mark.asyncio
+async def test_interrupt_bridge_stop_delivers_interrupts_added_during_drain() -> None:
+    # §47.10 FIX: InterruptBridge.stop() drains _async_trigger_queue a second time
+    # before cancelling tasks, so interrupts added during drain are delivered.
+    bridge = InterruptBridge()
+    await bridge.start()
+    module = MagicMock()
+    module.event_queue = asyncio.Queue()
+    bridge._interrupt_map[6] = module
+    bridge._async_trigger_queue.put_nowait(6)
+    await bridge.stop()
+    assert module.event_queue.get_nowait() is not None

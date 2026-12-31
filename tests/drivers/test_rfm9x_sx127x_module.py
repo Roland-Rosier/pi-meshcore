@@ -37,6 +37,7 @@ from pi_lora.framework.events import (
     StopMode,
     TimerEvent,
 )
+from pi_lora.framework.protocols import SchedulerRegistration
 
 
 @pytest.mark.asyncio
@@ -489,4 +490,52 @@ async def test_wait_for_event_cleanup_on_exception() -> None:
     )
     assert result is None
     assert module._event_waiters[EventType.COMMAND] == []
+
+
+def test_get_scheduler_registration_no_nameerror() -> None:
+    from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
+
+    radio_config: RadioInstanceConfig = RadioInstanceConfig(
+        module_name="LoPi4", spi_device_id=0, ce_number=0, device_name="RFM95W",
+        min_radio_freq_hz=800000, max_radio_freq_hz=900000, osc_freq_hz=32_000_000,
+        family_name="RFM9X", test_invalid_frequencies_hz=(999999,),
+        dio_gpio_mappings=("DIO0:WPi6", "DIO5:WPi5"), antenna_type=None, antenna_gain_db=None,
+    )
+    module: Rfm9xSx127xModule = Rfm9xSx127xModule(radio_config, StateBits.UNKNOWN_STATE)
+
+    reg: SchedulerRegistration | None = module.get_scheduler_registration()
+    assert reg is None or isinstance(reg, SchedulerRegistration)
+
+
+def test_drain_event_queue_raises_from_wrong_thread() -> None:
+    import threading
+
+    from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
+
+    radio_config: RadioInstanceConfig = RadioInstanceConfig(
+        module_name="LoPi4", spi_device_id=0, ce_number=0, device_name="RFM95W",
+        min_radio_freq_hz=800000, max_radio_freq_hz=900000, osc_freq_hz=32_000_000,
+        family_name="RFM9X", test_invalid_frequencies_hz=(999999,),
+        dio_gpio_mappings=("DIO0:WPi6", "DIO5:WPi5"), antenna_type=None, antenna_gain_db=None,
+    )
+    module: Rfm9xSx127xModule = Rfm9xSx127xModule(radio_config, StateBits.UNKNOWN_STATE)
+
+    module._drain_event_queue(EventType.COMMAND)
+
+    exc: BaseException | None = None
+
+    def _caller() -> None:
+        nonlocal exc
+        try:
+            module._drain_event_queue(EventType.COMMAND)
+        except RuntimeError as e:
+            exc = e
+
+    thread = threading.Thread(target=_caller)
+    thread.start()
+    thread.join()
+
+    assert exc is not None
+    assert isinstance(exc, RuntimeError)
+    assert "outside event loop thread" in str(exc)
 

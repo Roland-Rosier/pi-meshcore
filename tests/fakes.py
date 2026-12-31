@@ -479,7 +479,7 @@ def spidev_kernel_patch(fake_spi: FakeSpiDev) -> Iterator[object]:
     :param fake_spi: The FakeSpiDev kernel to expose as ``spidev.SpiDev``.
     :yield: None. The injected fake spidev module is not consumed by callers.
 
-    .. warning:: CONISOLation: The `sys.modules["spidev"]` mutation is guarded by a
+    .. warning:: Isolation: The `sys.modules["spidev"]` mutation is guarded by a
        module-level ``threading.Lock`` (``_spidev_patch_lock``) on BOTH the injection
        path and the restoration path (in ``finally``). Concurrent same-process tasks
        that use this context manager are now serialized on the critical sections, so
@@ -487,7 +487,10 @@ def spidev_kernel_patch(fake_spi: FakeSpiDev) -> Iterator[object]:
        the PLAN-30 FIX (CR-29-6 / KNOWN_DEFECTs §13.1.6). The ``yield`` still runs
        user code outside the lock (as any ``@contextmanager`` must), but the inject
        and restore steps are atomic.
-      """
+       """
+    # PLAN-40 FIX (§47.11 / known_defects §47.11): corrected docstring typo "CONISOLation"
+    # to "Isolation" at tests/fakes.py line 482. Cosmetic docstring fix only; no behavior change.
+    # Cross-reference: plan-40.md §11, code_review-39.1.json finding 14.
     with _spidev_patch_lock:
         backup: types.ModuleType | None = sys.modules.get("spidev", None)
         fake_module: types.SimpleNamespace = types.SimpleNamespace(SpiDev=lambda: fake_spi)

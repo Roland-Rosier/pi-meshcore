@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from .rfm9x_sx127x_module import Rfm9xSx127xModule
 
 
+logger = logging.getLogger(__name__)
+
 # SX127x frequency step divisor: 2^19 = 524288
 # Derived from 32 MHz crystal oscillator: 32_000_000 / 2^19 = 61.035 Hz/step
 FREQ_STEP_DIVISOR: int = 524288
@@ -77,9 +79,20 @@ class Rfm9xSx127xHandler:
         spi_bus = module.spi_bus
         if spi_bus is None:
             raise RuntimeError("module.spi_bus is None")
-        current_value: int = await Rfm9xSx127xHandler.read_reg(
-            module, RegisterLayout.REG_OP_MODE
-        )
+        # PLAN-40 FIX (§47.1 / known_defects §47.1): wrap read_reg() calls in try/except SpiBusError.
+        # read_reg() raises SpiBusError on <2-byte SPI response (PLAN-21). Previously unhandled,
+        # SpiBusError would propagate and crash the application during frequency writes or mode
+        # changes. Now caught at the driver layer, logged, and an error indicator returned.
+        # Cross-reference: plan-40.md §1, code_review-39.1.json finding 2.
+        try:
+            current_value: int = await Rfm9xSx127xHandler.read_reg(
+                module, RegisterLayout.REG_OP_MODE
+            )
+        except SpiBusError:
+            logger.exception(
+                "SpiBusError reading REG_OP_MODE in set_module_mode"
+            )
+            return False
         new_value: int = (
             current_value
             & ~RegisterLayout.RegOpMode.MASK_MODE
@@ -110,9 +123,20 @@ class Rfm9xSx127xHandler:
         await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MID, req_mid)
         await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_LSB, req_lsb)
 
-        read_msb: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MSB)
-        read_mid: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MID)
-        read_lsb: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_LSB)
+        # PLAN-40 FIX (§47.1 / known_defects §47.1): wrap read_reg() calls in try/except SpiBusError.
+        # read_reg() raises SpiBusError on <2-byte SPI response (PLAN-21). Previously unhandled,
+        # SpiBusError would propagate and crash the application during frequency writes or mode
+        # changes. Now caught at the driver layer, logged, and an error indicator returned.
+        # Cross-reference: plan-40.md §1, code_review-39.1.json finding 2.
+        try:
+            read_msb: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MSB)
+            read_mid: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_MID)
+            read_lsb: int = await Rfm9xSx127xHandler.read_reg(module, RegisterLayout.REG_FRF_LSB)
+        except SpiBusError:
+            logger.exception(
+                "SpiBusError reading FRF registers in write_and_verify_frequency_for_khz"
+            )
+            return (False, req_msb, req_mid, req_lsb, 0, 0, 0)
 
         success: bool = (read_msb == req_msb and read_mid == req_mid and read_lsb == req_lsb)
         return (success, req_msb, req_mid, req_lsb, read_msb, read_mid, read_lsb)

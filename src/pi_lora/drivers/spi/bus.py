@@ -43,11 +43,18 @@ class SpiBus(Protocol):
     raise `RuntimeError` if the bus is not opened, preventing silent
     configuration loss. Configure properties only after `open()` succeeds.
 
-    Property Getters: return safe defaults (0/False) when the bus is unopened.
+    Property Getters: `max_speed_hz` returns `0` when the bus is unopened;
+    `mode`, `lsbfirst`, and `no_cs` getters raise `RuntimeError("SPI bus not
+    opened. Call open() first.")` when unopened (matching their setters).
 
     Methods (`xfer2`, `close`, etc.): raise `RuntimeError` if called before
     `open()` (message: "SPI bus not opened. Call open() first.").
     """
+    # PLAN-40 FIX (§47.7 / known_defects §47.7): SpiBus protocol docstring updated to
+    # document that mode/lsbfirst/no_cs getters raise RuntimeError when unopened (matching
+    # their setters), while max_speed_hz returns 0. Previously docstring claimed all getters
+    # return safe defaults.
+    # Cross-reference: plan-40.md §7, code_review-39.1.json finding 9.
     # PLAN-21 FIX (Issue 5 / KNOWN_DEFECTs §30.5, §32.3): methods (`xfer2`, `close`,
     # etc.) raise RuntimeError("SPI bus not opened. Call open() first.") if called
     # before open().
@@ -414,6 +421,16 @@ class RealSpiBus:
             # callers already handle RuntimeError("SPI bus not opened").
             if self._spidev is None:
                 raise RuntimeError("SPI bus not opened")
+            # PLAN-40 FIX (§47.6 / known_defects §47.6): re-check _spidev is None
+            # immediately before asyncio.to_thread(self._spidev.xfer2, data) inside
+            # the lock scope. Concurrent close() could null _spidev between the
+            # initial check above and the C call, causing
+            # AttributeError: 'NoneType' object has no attribute 'xfer2'. The re-check
+            # converts that race to a clean RuntimeError("SPI bus not opened").
+            # Residual window between re-check and C call remains a documented known
+            # limitation. Cross-reference: plan-40.md §6, code_review-39.1.json finding 7.
+            if self._spidev is None:
+                raise RuntimeError("SPI bus not opened")
             return await asyncio.wait_for(
                 asyncio.to_thread(self._spidev.xfer2, data),
                 timeout=self._xfer_timeout,
@@ -513,21 +530,14 @@ class RealSpiBus:
         # PLAN-30 FIX (Issue 1 / KNOWN_DEFECTs §20.2 NEW-5): replace the 5.0s magic
         # literal with the named LOCK_ACQUIRE_TIMEOUT constant. Cross-reference:
         # plan-30.md.
-        try:
-            lock = await asyncio.wait_for(
-                get_bus_lock(self.bus_number), timeout=LOCK_ACQUIRE_TIMEOUT
-            )
-        except asyncio.TimeoutError as err:
-            logger.warning(
-                "SPI xfer2 lock acquisition timeout on bus %d (%.1fs). "
-                "Bus lock may be held by a deadlocked or slow transfer.",
-                self.bus_number,
-                LOCK_ACQUIRE_TIMEOUT,
-            )
-            raise SpiBusError(
-                f"SPI xfer2 lock acquisition timeout on bus {self.bus_number} "
-                f"after {LOCK_ACQUIRE_TIMEOUT}s. Bus lock may be held by another transfer."
-            ) from err
+        # PLAN-40 FIX (§47.5 / known_defects §47.5): removed redundant outer
+        # asyncio.wait_for() / except asyncio.TimeoutError wrapper around
+        # get_bus_lock() in xfer2(). get_bus_lock() already converts its
+        # internal asyncio.TimeoutError to SpiBusError (LOCK_ACQUIRE_TIMEOUT),
+        # so the outer except asyncio.TimeoutError was unreachable dead code.
+        # Call get_bus_lock() directly; SpiBusError propagates naturally.
+        # Cross-reference: plan-40.md §5, code_review-39.1.json finding 6.
+        lock = await get_bus_lock(self.bus_number)
 
         # PLAN-17 FIX (§3.3): Shield the critical section from cancellation.
         # Prevents lock release while worker thread executes spidev.xfer2().
@@ -555,10 +565,26 @@ class RealSpiBus:
                     "Failed to close SPI bus %d.%d after timeout: %s",
                     self.bus_number, self.device_number, close_err
                 )
-            timeout_error: SpiBusError = SpiBusError(
-                f"SPI xfer2 timeout on bus {self.bus_number} after {self._xfer_timeout}s. "
-                f"Bus is now closed. Call bus.open() before retrying."
-            )
+            # PLAN-40 FIX (§47.4 / known_defects §47.4): xfer2 timeout error message
+            # reflects actual bus state when close() fails ("close() also failed;
+            # bus state is indeterminate. Retry close() before reopening.").
+            # Previously the message said "Bus is now closed. Call bus.open() before
+            # retrying" even when close() failed, leaving callers with no valid
+            # recovery path. Cross-reference: plan-40.md §4, code_review-39.1.json
+            # finding 5.
+            timeout_error: SpiBusError
+            if close_exc is not None:
+                timeout_error = SpiBusError(
+                    f"SPI xfer2 timeout on bus {self.bus_number} after "
+                    f"{self._xfer_timeout}s. close() also failed; bus state is "
+                    f"indeterminate. Retry close() before reopening."
+                )
+            else:
+                timeout_error = SpiBusError(
+                    f"SPI xfer2 timeout on bus {self.bus_number} after "
+                    f"{self._xfer_timeout}s. Bus is now closed. Call bus.open() "
+                    f"before retrying."
+                )
             # PLAN-23 FIX (Issue 1 / KNOWN_DEFECTs §34.3.6): Chain close failure as
             # __cause__ (explicit), timeout as __context__ (implicit). Per
             # docs/patterns/exception_handling.md Pattern 5: cleanup failure is the

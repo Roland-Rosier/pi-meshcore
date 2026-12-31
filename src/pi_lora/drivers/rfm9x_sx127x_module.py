@@ -636,11 +636,14 @@ class Rfm9xSx127xModule:
         Returns:
             List of drained ModuleEvent instances.
         """
-        # PLAN-15 FIX (Issue A): Use threading.get_ident() for true cross-thread detection.
-        # The Plan-14 guard incorrectly compared asyncio tasks, causing false positives when
-        # Scheduler (different task, same thread) calls _drain_event_queue during opt-out.
-        # This matches the InterruptBridge pattern (threading.RLock) from scheduler_patterns.md.
-        if self._event_loop_thread_id is not None and threading.get_ident() != self._event_loop_thread_id:
+        # PLAN-40 FIX (§47.3 / known_defects §47.3): lazily anchor _event_loop_thread_id on first
+        # call to _drain_event_queue, then validate all subsequent calls. Previously the guard was
+        # silently skipped when _event_loop_thread_id was None (before start_event_loop ran),
+        # allowing cross-thread calls to corrupt asyncio.Queue state.
+        # Cross-reference: plan-40.md §3, code_review-39.1.json finding 4.
+        if self._event_loop_thread_id is None:
+            self._event_loop_thread_id = threading.get_ident()
+        if threading.get_ident() != self._event_loop_thread_id:
             raise RuntimeError("_drain_event_queue called from outside event loop thread")
 
         drained: list[ModuleEvent[Any]] = []
@@ -692,6 +695,12 @@ class Rfm9xSx127xModule:
 
     def get_scheduler_registration(self) -> SchedulerRegistration | None:
         """Retrieve scheduler registration from blackboard (for testing/debugging)."""
+        # PLAN-40 FIX (§47.2 / known_defects §47.2): add local import of SchedulerRegistration
+        # inside get_scheduler_registration(). Previously SchedulerRegistration was only imported
+        # under TYPE_CHECKING, causing NameError on the runtime isinstance() check. Matches the
+        # same local import already used by set_scheduler_registration().
+        # Cross-reference: plan-40.md §2, code_review-39.1.json finding 3.
+        from ..framework.protocols import SchedulerRegistration
         # PLAN-15 FIX (Issue B): use centralized _SCHEDULER_REGISTRATION_KEY from blackboard_keys.py for DRY compliance.
         reg = self._blackboard.get(_SCHEDULER_REGISTRATION_KEY)
         return reg if isinstance(reg, SchedulerRegistration) else None
