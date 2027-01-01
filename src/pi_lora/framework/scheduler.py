@@ -833,7 +833,12 @@ class InterruptBridge:
 class Scheduler:
     """Composes TimerScheduler, IdlePacer, and InterruptBridge."""
 
-    def __init__(self, default_timer_interval: float = 1.0) -> None:
+    # PLAN-42 FIX (§49.11 / code_review-41.1.json finding 11): removed unused
+    # default_timer_interval parameter from Scheduler.__init__. TimerScheduler uses
+    # opt-in semantics (no default_interval fallback), so the parameter was
+    # misleading API surface. Updated tests/framework/test_scheduler.py caller.
+    # Cross-reference: code_review-41.1.json finding 11, docs/patterns/scheduler_patterns.md.
+    def __init__(self) -> None:
         self.timer_scheduler = TimerScheduler()
         self.idle_pacer = IdlePacer()
         self.interrupt_bridge = InterruptBridge()

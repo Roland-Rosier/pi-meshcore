@@ -324,3 +324,27 @@ class TestFakeSpiDevUtilities:
         fake = FakeSpiDev(module_type="rfm95w")
         result = simulate_lf_mode_test(fake)
         assert isinstance(result, bool)
+
+
+class TestSpidevKernelPatchNoDeadlock:
+    """§49.12/§49.13: spidev_kernel_patch() must not deadlock on nested lock acquisition."""
+
+    def test_spidev_kernel_patch_enters_and_exits_without_deadlock(self) -> None:
+        """spidev_kernel_patch() acquires _spidev_patch_lock once; no nested re-acquisition."""
+        import signal
+
+        from tests.fakes import FakeSpiDev, spidev_kernel_patch
+
+        fake = FakeSpiDev(module_type="rfm95w")
+
+        def _timeout_handler(signum, frame):
+            raise TimeoutError("spidev_kernel_patch deadlocked on _spidev_patch_lock")
+
+        old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+        signal.alarm(5)
+        try:
+            with spidev_kernel_patch(fake):
+                pass  # context entered and exited without deadlock
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)

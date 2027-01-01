@@ -539,3 +539,43 @@ def test_drain_event_queue_raises_from_wrong_thread() -> None:
     assert isinstance(exc, RuntimeError)
     assert "outside event loop thread" in str(exc)
 
+
+@pytest.mark.asyncio
+async def test_set_current_state_rollback_reinvokes_old_on_entry() -> None:
+    """§49.4: rollback re-invokes old_instance.on_entry() when new state's on_entry() fails."""
+    from pi_lora.drivers.rfm9x_sx127x_modes import StateBitsMapping
+    from pi_lora.drivers.rfm9x_sx127x_module import Rfm9xSx127xModule
+
+    radio_config: RadioInstanceConfig = RadioInstanceConfig(
+        module_name="LoPi4", spi_device_id=0, ce_number=0, device_name="RFM95W",
+        min_radio_freq_hz=800000, max_radio_freq_hz=900000, osc_freq_hz=32_000_000,
+        family_name="RFM9X", test_invalid_frequencies_hz=(999999,),
+        dio_gpio_mappings=("DIO0:WPi6", "DIO5:WPi5"), antenna_type=None, antenna_gain_db=None,
+    )
+    module: Rfm9xSx127xModule = Rfm9xSx127xModule(radio_config, StateBits.UNKNOWN_STATE)
+
+    old_calls: list[str] = []
+
+    class OldState:
+        def on_entry(self, module, blackboard) -> None:
+            old_calls.append("entry")
+        def on_exit(self, module, blackboard) -> None:
+            pass
+
+    class NewState:
+        def on_entry(self, module, blackboard) -> None:
+            raise RuntimeError("new on_entry failed")
+        def on_exit(self, module, blackboard) -> None:
+            pass
+
+    old_instance = OldState()
+    new_instance = NewState()
+    module.state_instances[type(old_instance)] = old_instance
+    module.state_instances[StateBitsMapping.from_bits(StateBits.FSK_OOK_SLEEP).value] = new_instance
+    module.current_state_instance = old_instance
+
+    with pytest.raises(RuntimeError, match="new on_entry failed"):
+        module.set_current_state(StateBits.FSK_OOK_SLEEP)
+
+    assert len(old_calls) >= 1, "old.on_entry should have been called during rollback"
+

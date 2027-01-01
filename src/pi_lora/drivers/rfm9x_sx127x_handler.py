@@ -119,9 +119,19 @@ class Rfm9xSx127xHandler:
         )
         req_msb, req_mid, req_lsb = freq_registers
 
-        await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MSB, req_msb)
-        await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MID, req_mid)
-        await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_LSB, req_lsb)
+        # PLAN-42 FIX (§49.2 / code_review-41.1.json finding 2): wrap the three write_reg()
+        # calls in try/except SpiBusError, consistent with the read_reg() calls below
+        # (PLAN-40 FIX §47.1). Write failures now return an error indicator instead of
+        # propagating uncaught. Cross-reference: code_review-41.1.json finding 2.
+        try:
+            await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MSB, req_msb)
+            await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_MID, req_mid)
+            await Rfm9xSx127xHandler.write_reg(module, RegisterLayout.REG_FRF_LSB, req_lsb)
+        except SpiBusError:
+            logger.exception(
+                "SpiBusError writing FRF registers in write_and_verify_frequency_for_khz"
+            )
+            return (False, req_msb, req_mid, req_lsb, 0, 0, 0)
 
         # PLAN-40 FIX (§47.1 / known_defects §47.1): wrap read_reg() calls in try/except SpiBusError.
         # read_reg() raises SpiBusError on <2-byte SPI response (PLAN-21). Previously unhandled,

@@ -883,6 +883,35 @@ class TestLoadFromConfig:
         assert module0 not in scheduler.timer_scheduler._registered
         assert any("rolled back" in msg.lower() for msg in caplog.messages)
 
+    @pytest.mark.asyncio
+    async def test_rollback_on_load_failure_preserves_cancelled_error(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """§49.9: CancelledError is preserved (not replaced by rollback_exc) when rollback fails."""
+        from pi_lora.framework.module_manager import _rollback_on_load_failure
+
+        original_exc = asyncio.CancelledError()
+        rollback_exc = RuntimeError("rollback failed")
+
+        async def _fail_rollback(*_args: object, **_kwargs: object) -> None:
+            raise rollback_exc
+
+        with (
+            mock.patch(
+                "pi_lora.framework.module_manager._rollback_pending",
+                side_effect=_fail_rollback,
+            ),
+            pytest.raises(asyncio.CancelledError) as exc_info,
+        ):
+            await _rollback_on_load_failure(
+                pending_modules=[],
+                pending_by_id={},
+                scheduler=Scheduler(),
+                original_exc=original_exc,
+            )
+
+        assert exc_info.value is original_exc
+
 
 class TestEmptyConfig:
     """Verify ModuleManager handles empty config gracefully."""

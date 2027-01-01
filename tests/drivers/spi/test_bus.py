@@ -547,4 +547,5 @@ class TestDefect486:
         bus._spidev_patch_active = 0
         with pytest.raises(RuntimeError, match="Patch counter underflow"):
             bus._decrement_spidev_patch()
+        bus._spidev_patch_active = 0
 

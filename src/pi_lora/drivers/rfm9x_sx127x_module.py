@@ -307,11 +307,21 @@ class Rfm9xSx127xModule:
         self.current_state_instance = new_instance
         try:
             new_instance.on_entry(self, self._blackboard)
-        except Exception:
+        except Exception as original_exc:
             logger.warning("on_entry failed for %s", type(new_instance).__name__)
             # Rollback to old state on entry failure
             self.current_state_instance = old_instance
-            raise
+            # PLAN-42 FIX (§49.4 / code_review-41.1.json finding 4): on rollback after
+            # new_state.on_entry() failure, re-invoke old_instance.on_entry() to restore
+            # the old state's entry-side effects. Wrapped in its own try/except so a
+            # rollback entry failure does not mask the original on_entry failure.
+            # Cross-reference: code_review-41.1.json finding 4, known_defects §0.4.
+            if old_instance is not None:
+                try:
+                    old_instance.on_entry(self, self._blackboard)
+                except Exception:
+                    logger.exception("rollback on_entry failed for %s", type(old_instance).__name__)
+            raise original_exc
 
     # PLAN-1 FIX (Issue 1): Add request_reset_transition() so UnknownState.on_entry()
     # can queue a RESET_STATE STATE_CHANGE event without importing EventType/StateChangeEvent

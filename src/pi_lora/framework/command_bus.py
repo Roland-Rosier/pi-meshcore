@@ -259,6 +259,10 @@ class CommandBus:
         # logger, then re-raise a domain-level asyncio.TimeoutError so callers observe a
         # bounded failure instead of an indefinite block. Root cause: an uncaught
         # TimeoutError escaping dispatch() could crash callers.
+        # PLAN-42 FIX (§49.8 / code_review-41.1.json finding 8): replaced redundant
+        # catch-and-re-raise of asyncio.TimeoutError with a bare `raise`. The original
+        # TimeoutError from asyncio.wait_for now propagates with its traceback intact;
+        # the warning log is retained. Cross-reference: code_review-41.1.json finding 8, plan-41 §48.9.
         try:
             await asyncio.wait_for(module.event_queue.put(event), timeout=5.0)
         except asyncio.TimeoutError:  # noqa: UP041
@@ -267,6 +271,4 @@ class CommandBus:
                 "module may be stuck",
                 type(command).__name__,
             )
-            raise asyncio.TimeoutError(  # noqa: UP041
-                f"Command queue full for {type(command).__name__}"
-            ) from None
+            raise

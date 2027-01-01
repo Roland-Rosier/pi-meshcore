@@ -113,6 +113,16 @@ async def _rollback_on_load_failure(
             "Rolled back pending modules on load failure; main "
             "tracking reset empty"
         )
+        # PLAN-42 FIX (§49.9 / code_review-41.1.json finding 9): when original_exc is
+        # asyncio.CancelledError and rollback fails, re-raise original_exc (chaining
+        # rollback_exc as __cause__) instead of substituting rollback_exc. Preserves
+        # cancellation semantics so callers' except asyncio.CancelledError branches fire.
+        # Cross-reference: code_review-41.1.json finding 9, docs/coding_culture.md,
+        # docs/exception_handling.md.
+        if isinstance(original_exc, asyncio.CancelledError):
+            raise original_exc from rollback_exc
+        elif isinstance(rollback_exc, asyncio.CancelledError):
+            raise rollback_exc
         raise rollback_exc from original_exc
     pending_modules.clear()
     pending_by_id.clear()

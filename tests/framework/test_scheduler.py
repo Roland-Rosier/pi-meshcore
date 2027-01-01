@@ -1337,7 +1337,7 @@ class TestScheduler:
     """Verify Scheduler composes TimerScheduler, IdlePacer, InterruptBridge."""
 
     def test_init_components(self) -> None:
-        sched = Scheduler(default_timer_interval=0.5)
+        sched = Scheduler()
         # Issue 15 regression: _default_interval was removed (opt-in semantics).
         assert not hasattr(sched.timer_scheduler, "_default_interval")
         assert isinstance(sched.idle_pacer, IdlePacer)

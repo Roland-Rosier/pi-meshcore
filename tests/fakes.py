@@ -28,7 +28,7 @@ from unittest.mock import MagicMock
 # See code_review-33.1.json, CR-33.6. Issue 2 replaced the ContextVar[int] with a
 # process-wide int counter + threading.Lock exposed as _increment_spidev_patch /
 # _decrement_spidev_patch helpers (bus.py). Import those instead of the ContextVar.
-from pi_lora.drivers.spi.bus import _decrement_spidev_patch, _increment_spidev_patch
+from pi_lora.drivers.spi import bus as _spi_bus_module
 
 # PLAN-30 FIX (CR-29-6): threading.Lock protects process-wide sys.modules from
 # concurrent async task clobbering. contextvars.ContextVar (_spidev_patch_active)
@@ -495,14 +495,11 @@ def spidev_kernel_patch(fake_spi: FakeSpiDev) -> Iterator[object]:
         backup: types.ModuleType | None = sys.modules.get("spidev", None)
         fake_module: types.SimpleNamespace = types.SimpleNamespace(SpiDev=lambda: fake_spi)
         sys.modules["spidev"] = fake_module  # type: ignore[assignment]
-        # PLAN-23 FIX (Issue 2 / KNOWN_DEFECTs §34.3.7): increment the process-wide
-        # int spidev patch counter so _verify_patch_active() detects misuse after the
-        # context exits. The counter (bus.py) is process-global, matching the
-        # process-scoped sys.modules["spidev"] swap below — NOT task-local like the
-        # old contextvars.ContextVar. Nested contexts increment/decrement (Plan-26
-        # Fix #1011): outer=1, inner=2, exit=0. Guarded by _spidev_patch_lock so the
-        # counter and sys.modules state stay consistent under concurrent workers.
-        _increment_spidev_patch()
+        # PLAN-42 FIX (§49.12 & §49.13 / code_review-41.1.json findings 12 & 13):
+        # inlined counter increment directly under _spidev_patch_lock instead of
+        # calling _increment_spidev_patch() (which re-acquires the same non-reentrant
+        # threading.Lock, causing immediate deadlock).
+        _spi_bus_module._spidev_patch_active += 1
     try:
         yield None
     finally:
@@ -511,15 +508,11 @@ def spidev_kernel_patch(fake_spi: FakeSpiDev) -> Iterator[object]:
                 sys.modules.pop("spidev", None)
             else:
                 sys.modules["spidev"] = backup  # type: ignore[assignment]
-            # PLAN-34 FIX (CR-33.5) + Issue 2: decrement the process-wide counter INSIDE
-            # the lock so it returns to 0 after the context exits; without this the
-            # counter stays > 0 and _verify_patch_active() never fires, so a retained
-            # bus reference silently reaches import spidev instead of raising RuntimeError.
-            # Keeping the decrement inside the same lock that guards sys.modules maintains
-            # the invariant that the counter and sys.modules state are always consistent
-            # (no race window where a worker reads a decremented counter against a still
-            # injected fake module).
-            _decrement_spidev_patch()
+            # PLAN-42 FIX (§49.12 & §49.13 / code_review-41.1.json findings 12 & 13):
+            # inlined counter decrement directly under _spidev_patch_lock instead of
+            # calling _decrement_spidev_patch() (which re-acquires the same non-reentrant
+            # threading.Lock, causing immediate deadlock on context exit).
+            _spi_bus_module._spidev_patch_active -= 1
 
 
 def verify_frequency_in_range(fake_spi: FakeSpiDev, frequency_khz: int) -> bool:

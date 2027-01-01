@@ -417,7 +417,7 @@ class RealSpiBus:
             ) from err
 
         try:
-            # PLAN-29 FIX (Issue 1 / KNOWN_DEFects §20.1 NEW-1): _spidev is None check moved
+            # PLAN-29 FIX (Issue 1 / KNOWN_DEFECTs §20.1 NEW-1): _spidev is None check moved
             # inside lock scope (after explicit async_acquire). close() could null _spidev
             # between the check and spidev.xfer2() without releasing the lock first; holding
             # the lock here still guards against concurrent transfers. close() itself does

@@ -72,3 +72,23 @@ async def test_write_and_verify_frequency_for_khz_returns_false_on_spibuserror(
     )
 
     assert result[0] is False
+
+
+@pytest.mark.asyncio
+async def test_write_and_verify_frequency_for_khz_write_reg_spibuserror_returns_false(
+    monkeypatch: pytest.MonkeyPatch, caplog: object
+) -> None:
+    """§49.2: write_reg() SpiBusError in write_and_verify_frequency_for_khz returns (False, ...) instead of propagating."""
+    async def _raise_write(*_a: object, **_k: object) -> None:
+        raise SpiBusError("SPI write failed")
+
+    monkeypatch.setattr(Rfm9xSx127xHandler, "write_reg", staticmethod(_raise_write))
+
+    module = _StubModule()
+    config = FrequencyCalculationConfig()
+    result = await Rfm9xSx127xHandler.write_and_verify_frequency_for_khz(
+        module, config, 868000
+    )
+
+    assert result[0] is False
+    assert result[4:] == (0, 0, 0)

@@ -667,17 +667,18 @@ class TestMROResolution:
 
 class TestDefect489:
     """Defect §48.9: ``dispatch()`` catches ``asyncio.TimeoutError`` from
-    ``module.event_queue.put()``, logs a warning, and raises a domain
-    ``asyncio.TimeoutError``."""
+    ``module.event_queue.put()``, logs a warning, and re-raises via bare ``raise``."""
 
     @pytest.mark.asyncio
     async def test_dispatch_catches_module_queue_timeout(
         self, monkeypatch, caplog
     ) -> None:
-        """dispatch() catches asyncio.TimeoutError, logs warning, raises domain TimeoutError."""
+        """dispatch() catches asyncio.TimeoutError, logs warning, re-raises original via bare raise (§49.8)."""
+
+        original_exc = TimeoutError("original wait_for timeout")
 
         async def _timeout_put(event, timeout=5.0):
-            raise TimeoutError()
+            raise original_exc
 
         module = MagicMock()
         module.event_queue.put.side_effect = _timeout_put
@@ -686,9 +687,11 @@ class TestDefect489:
         bus._module_resolver = lambda cmd: module
 
         with caplog.at_level(logging.WARNING), pytest.raises(
-            TimeoutError, match="Command queue full"
-        ):
+            asyncio.TimeoutError, match="original wait_for timeout"
+        ) as exc_info:
             await bus.dispatch(TestCommand())
 
+        # §49.8: bare `raise` re-raises the original exception object (identity preserved)
+        assert exc_info.value is original_exc
         assert "timed out" in caplog.text
 
